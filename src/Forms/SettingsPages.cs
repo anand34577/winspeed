@@ -9,7 +9,7 @@ using System.Windows.Forms;
 namespace WinSpeed
 {
     /// <summary>"Meter & display" and "Settings" pages. Every change is applied instantly (debounced).</summary>
-    sealed class SettingsPages
+    sealed class SettingsPages : IDisposable
     {
         sealed class Item<T>
         {
@@ -17,18 +17,17 @@ namespace WinSpeed
             public override string ToString() => Text;
         }
 
-        sealed class ColorButton : Button
+        sealed class ColorButton : RoundButton
         {
             Color value;
             public event EventHandler ValueChanged;
             public Color Value { get => value; set { if (this.value == value) return; this.value = value; Invalidate(); ValueChanged?.Invoke(this, EventArgs.Empty); } }
-            public ColorButton() { Width = Dpi.S(64); Height = Dpi.S(28); Text = ""; Margin = new Padding(0, 0, Dpi.S(6), 0); }
+            public ColorButton() { Width = Dpi.S(56); Height = Dpi.S(29); AccessibleName = "Colour"; Text = ""; Margin = new Padding(0, 0, Dpi.S(6), 0); }
             protected override void OnPaint(PaintEventArgs e)
             {
                 base.OnPaint(e);
                 var r = new Rectangle(Dpi.S(5), Dpi.S(5), Width - Dpi.S(11), Height - Dpi.S(11));
-                using (var b = new SolidBrush(value)) e.Graphics.FillRectangle(b, r);
-                using (var p = new Pen(UiTheme.Border)) e.Graphics.DrawRectangle(p, r);
+                Draw.Box(e.Graphics, r, 3, value, UiTheme.InputBorder);
             }
             protected override void OnClick(EventArgs e)
             {
@@ -41,6 +40,8 @@ namespace WinSpeed
         readonly TrayApp app;
         readonly Timer debounce = new Timer { Interval = 350 };
         bool loading;
+        Settings baseline;      // what the controls showed when last loaded or applied
+        bool baselineStartup;
 
         public Control MeterPage { get; }
         public Control SettingsPage { get; }
@@ -65,10 +66,26 @@ namespace WinSpeed
         public SettingsPages(TrayApp app)
         {
             this.app = app;
-            debounce.Tick += (s, e) => { debounce.Stop(); Apply(); };
+            debounce.Tick += (s, e) => Apply();
             MeterPage = Wrap("Meter & display", "How the taskbar meter looks, which units it uses and where it sits. Changes apply instantly.", BuildMeter());
             SettingsPage = Wrap("Settings", "Startup, network monitoring, adapters, data plan and backups. Changes apply instantly.", BuildSettings());
             Load(app.Settings);
+            app.SettingsChangedElsewhere += Reload;
+        }
+
+        /// <summary>Applies edits still waiting for the debounce, then shows the current settings.</summary>
+        public void Reload()
+        {
+            Apply();
+            Load(app.Settings);
+        }
+
+        /// <summary>Call while the window still exists: a change made just before closing it must not get lost.</summary>
+        public void Dispose()
+        {
+            app.SettingsChangedElsewhere -= Reload;
+            Apply();
+            debounce.Dispose();
         }
 
         // ------------------------------------------------------------ layout helpers
@@ -79,6 +96,12 @@ namespace WinSpeed
             var scroller = new Panel { Dock = DockStyle.Fill, AutoScroll = true, Padding = new Padding(0, 0, Dpi.S(8), 0) };
             body.Dock = DockStyle.Top;
             scroller.Controls.Add(body);
+            foreach (Control card in body.Controls)
+            {
+                foreach (Control table in card.Controls) table.ResumeLayout(true);
+                card.ResumeLayout(true);
+            }
+            body.ResumeLayout(true);
             p.Controls.Add(scroller);
             p.Controls.Add(new PageHeader { Title = title, Subtitle = subtitle });
             return p;
@@ -87,6 +110,7 @@ namespace WinSpeed
         static TableLayoutPanel Column()
         {
             var t = new TableLayoutPanel { ColumnCount = 1, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Margin = new Padding(0) };
+            t.SuspendLayout();
             t.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             return t;
         }
@@ -95,6 +119,7 @@ namespace WinSpeed
         {
             var card = new Card { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Dock = DockStyle.Top, Margin = new Padding(0, 0, 0, Dpi.S(14)) };
             var t = new TableLayoutPanel { ColumnCount = 2, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Dock = DockStyle.Top };
+            card.SuspendLayout(); t.SuspendLayout(); // Wrap lets them go once the page is complete
             t.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, Dpi.S(210)));
             t.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             var head = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Margin = new Padding(0, 0, 0, Dpi.S(8)) };
@@ -114,6 +139,8 @@ namespace WinSpeed
             var lbl = Ui.Label(label);
             lbl.Anchor = AnchorStyles.Left;
             lbl.Margin = new Padding(0, Dpi.S(7), Dpi.S(12), Dpi.S(7));
+            if (c is TextBox || c is NumericUpDown) { c.AccessibleName = label; c = new Field(c); }
+            else if (c is ComboBox) c.AccessibleName = label;
             c.Anchor = AnchorStyles.Left;
             c.Margin = new Padding(0, Dpi.S(4), 0, Dpi.S(4));
             t.Controls.Add(lbl, 0, t.RowCount);
@@ -122,7 +149,7 @@ namespace WinSpeed
                 var flow = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Margin = new Padding(0), Anchor = AnchorStyles.Left };
                 flow.Controls.Add(c);
                 var h = Ui.Label(hint, "muted");
-                h.Margin = new Padding(Dpi.S(8), Dpi.S(7), 0, 0);
+                h.Margin = new Padding(Dpi.S(8), Dpi.S(11), 0, 0);
                 flow.Controls.Add(h);
                 t.Controls.Add(flow, 1, t.RowCount);
             }
@@ -147,7 +174,7 @@ namespace WinSpeed
 
         static ComboBox Combo<T>(int width, params (T value, string text)[] items)
         {
-            var cb = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = Dpi.S(width) };
+            var cb = new DropDown { Width = Dpi.S(width) };
             foreach (var (v, t) in items) cb.Items.Add(new Item<T> { Value = v, Text = t });
             return cb;
         }
@@ -162,9 +189,9 @@ namespace WinSpeed
         static T GetCombo<T>(ComboBox cb) => cb.SelectedItem is Item<T> it ? it.Value : default;
 
         static NumericUpDown Num(decimal min, decimal max, int width = 90, int decimals = 0) =>
-            new NumericUpDown { Minimum = min, Maximum = max, Width = Dpi.S(width), DecimalPlaces = decimals, ThousandsSeparator = true };
+            new NumberBox { Minimum = min, Maximum = max, Width = Dpi.S(width), DecimalPlaces = decimals, ThousandsSeparator = true };
 
-        static CheckBox Check(string text) => new CheckBox { Text = text, AutoSize = true };
+        static CheckBox Check(string text) => new Switch(text);
 
         static decimal ClampDec(NumericUpDown n, decimal v) => Math.Max(n.Minimum, Math.Min(n.Maximum, v));
 
@@ -230,16 +257,16 @@ namespace WinSpeed
             chkShowUnit = Check("Show the unit");
             Full(t, chkShowUnit);
 
-            t = Section(col, "Labels", Glyph.Info);
+            t = Section(col, "Labels", Glyph.Tag);
             chkShowLabels = Check("Show labels / arrows");
             Full(t, chkShowLabels);
             var lblFlow = new FlowLayoutPanel { AutoSize = true, WrapContents = false };
             txtDownLabel = new TextBox { Width = Dpi.S(56) };
             txtUpLabel = new TextBox { Width = Dpi.S(56) };
             txtTotalLabel = new TextBox { Width = Dpi.S(56) };
-            lblFlow.Controls.Add(Small("Down")); lblFlow.Controls.Add(txtDownLabel);
-            lblFlow.Controls.Add(Small("Up")); lblFlow.Controls.Add(txtUpLabel);
-            lblFlow.Controls.Add(Small("Total")); lblFlow.Controls.Add(txtTotalLabel);
+            lblFlow.Controls.Add(Small("Down")); txtDownLabel.AccessibleName = "Download label"; lblFlow.Controls.Add(new Field(txtDownLabel));
+            lblFlow.Controls.Add(Small("Up")); txtUpLabel.AccessibleName = "Upload label"; lblFlow.Controls.Add(new Field(txtUpLabel));
+            lblFlow.Controls.Add(Small("Total")); txtTotalLabel.AccessibleName = "Total label"; lblFlow.Controls.Add(new Field(txtTotalLabel));
             Row(t, "Label text", lblFlow);
             var presets = new FlowLayoutPanel { AutoSize = true, WrapContents = true, MaximumSize = new Size(Dpi.S(520), 0) };
             foreach (var (d, u, tot) in new[] { ("↓", "↑", "⇅"), ("▼", "▲", "◆"), ("D:", "U:", "T:"), ("DL", "UL", "Σ"), ("⬇", "⬆", "⇵"), ("", "", "") })
@@ -259,7 +286,12 @@ namespace WinSpeed
                 using (var f = new Font(fontFamily, fontSize, fontBold ? FontStyle.Bold : FontStyle.Regular))
                 using (var d = new FontDialog { Font = f, ShowEffects = false, AllowVerticalFonts = false, MinSize = 5, MaxSize = 36, FontMustExist = true })
                 {
-                    if (d.ShowDialog(btnFont.FindForm()) != DialogResult.OK) return;
+                    try { if (d.ShowDialog(btnFont.FindForm()) != DialogResult.OK) return; }
+                    catch (ArgumentException ex) // the dialog lists fonts that .NET can't draw with
+                    {
+                        MessageBox.Show(btnFont.FindForm(), ex.Message, "Font not supported", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                        return;
+                    }
                     fontFamily = d.Font.FontFamily.Name; fontSize = d.Font.SizeInPoints; fontBold = d.Font.Bold;
                     UpdateFontButton();
                     Changed();
@@ -277,26 +309,26 @@ namespace WinSpeed
             var back = new FlowLayoutPanel { AutoSize = true, WrapContents = false };
             clrBack = new ColorButton();
             numOpacity = Num(0, 100, 64);
-            back.Controls.Add(clrBack); back.Controls.Add(Small("Opacity")); back.Controls.Add(numOpacity); back.Controls.Add(Small("%  (0 = transparent)"));
+            back.Controls.Add(clrBack); back.Controls.Add(Small("Opacity")); back.Controls.Add(new Field(numOpacity)); back.Controls.Add(Small("%  (0 = transparent)"));
             Row(t, "Background", back);
             var hl = new FlowLayoutPanel { AutoSize = true, WrapContents = false };
             chkHighlight = Check("Highlight at ≥");
             numHighlight = Num(1, 10_000_000, 90);
             clrHighlight = new ColorButton();
-            hl.Controls.Add(chkHighlight); hl.Controls.Add(numHighlight); hl.Controls.Add(Small("KB/s in")); hl.Controls.Add(clrHighlight);
+            hl.Controls.Add(chkHighlight); hl.Controls.Add(new Field(numHighlight)); hl.Controls.Add(Small("KB/s in")); hl.Controls.Add(clrHighlight);
             Row(t, "Speed highlight", hl);
             numHideBelow = Num(0, 1_000_000, 90);
             Row(t, "Hide meter below", numHideBelow, "KB/s  (0 = always visible)");
 
-            t = Section(col, "Position", Glyph.Home);
+            t = Section(col, "Position", Glyph.Pin);
             cbPlacement = Combo(320, (Placement.TaskbarRight, "Taskbar — next to the tray / clock"), (Placement.TaskbarLeft, "Taskbar — left side"), (Placement.Floating, "Floating window on the desktop"));
             Row(t, "Location", cbPlacement);
             var off = new FlowLayoutPanel { AutoSize = true, WrapContents = false };
             numOffX = Num(-5000, 5000, 76);
             numOffY = Num(-500, 500, 76);
-            off.Controls.Add(Small("X")); off.Controls.Add(numOffX);
-            off.Controls.Add(Small("Y")); off.Controls.Add(numOffY);
-            var reset = Ui.Button("Reset", (s, e) => { numOffX.Value = 0; numOffY.Value = 0; app.Settings.FloatX = app.Settings.FloatY = -1; Changed(); });
+            off.Controls.Add(Small("X")); off.Controls.Add(new Field(numOffX));
+            off.Controls.Add(Small("Y")); off.Controls.Add(new Field(numOffY));
+            var reset = Ui.Button("Reset", (s, e) => app.ResetPosition());
             reset.Margin = new Padding(Dpi.S(10), 0, 0, 0);
             off.Controls.Add(reset);
             Row(t, "Offset (pixels)", off);
@@ -334,7 +366,7 @@ namespace WinSpeed
             chkPrivacy = Check("Privacy mode — mask IP and MAC addresses on screen (handy when screen-sharing)");
             Full(t, chkPrivacy);
 
-            t = Section(col, "Mouse, keyboard & tray", Glyph.Heart);
+            t = Section(col, "Mouse, keyboard & tray", Glyph.Mouse);
             var actions = new[] { (ClickAction.Dashboard, "Open WinSpeed"), (ClickAction.DataUsage, "Open data usage"), (ClickAction.SpeedTest, "Run a speed test"),
                                   (ClickAction.Settings, "Open settings"), (ClickAction.ToggleMeter, "Show / hide meter"), (ClickAction.None, "Do nothing") };
             cbDblClick = Combo(200, actions);
@@ -367,12 +399,12 @@ namespace WinSpeed
             Full(t, chkNotifyTest);
 
             t = Section(col, "Network adapters", Glyph.Ethernet);
-            rbAuto = new RadioButton { Text = "Automatic — all connected physical adapters (Ethernet, Wi-Fi, mobile)", AutoSize = true };
+            rbAuto = new Radio("Automatic — all connected physical adapters (Ethernet, Wi-Fi, mobile)");
             Full(t, rbAuto);
             chkVirtual = Check("Also count virtual adapters (VPN, Hyper-V, WSL, VirtualBox…) — may double-count");
-            chkVirtual.Margin = new Padding(Dpi.S(22), 0, 0, Dpi.S(4));
+            chkVirtual.Margin = new Padding(Dpi.S(26), 0, 0, Dpi.S(4));
             t.Controls.Add(chkVirtual, 0, t.RowCount); t.SetColumnSpan(chkVirtual, 2); t.RowCount++;
-            rbSelected = new RadioButton { Text = "Only the adapters I tick below", AutoSize = true };
+            rbSelected = new Radio("Only the adapters I tick below");
             Full(t, rbSelected);
             clbIfaces = new CheckedListBox { Width = Dpi.S(600), Height = Dpi.S(150), CheckOnClick = true, IntegralHeight = false, HorizontalScrollbar = true };
             Full(t, clbIfaces);
@@ -420,7 +452,12 @@ namespace WinSpeed
         void ExportSettings()
         {
             using (var d = new SaveFileDialog { Filter = "WinSpeed settings (*.ini)|*.ini", FileName = "WinSpeed-settings.ini" })
-                if (d.ShowDialog(MeterPage.FindForm()) == DialogResult.OK) app.Settings.Save(d.FileName);
+            {
+                if (d.ShowDialog(MeterPage.FindForm()) != DialogResult.OK) return;
+                Apply();
+                try { app.Settings.Export(d.FileName); }
+                catch (Exception ex) { MessageBox.Show(MeterPage.FindForm(), ex.Message, "Export failed", MessageBoxButtons.OK, MessageBoxIcon.Error); }
+            }
         }
 
         void ImportSettings()
@@ -428,8 +465,15 @@ namespace WinSpeed
             using (var d = new OpenFileDialog { Filter = "WinSpeed settings (*.ini)|*.ini|All files|*.*" })
             {
                 if (d.ShowDialog(MeterPage.FindForm()) != DialogResult.OK) return;
-                var s = Settings.Load(d.FileName);
+                Settings s;
+                try { s = Settings.Import(d.FileName); }
+                catch (Exception ex)
+                {
+                    MessageBox.Show(MeterPage.FindForm(), ex.Message, "Import failed", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    return;
+                }
                 s.FirstRun = false;
+                s.AlertState = app.Settings.AlertState; // which alerts were already shown belongs to this PC
                 app.ApplySettings(s);
                 Load(app.Settings);
             }
@@ -440,6 +484,7 @@ namespace WinSpeed
         public void Load(Settings s)
         {
             loading = true;
+            debounce.Stop();
             try
             {
                 chkShowMeter.Checked = s.ShowOverlay;
@@ -474,7 +519,7 @@ namespace WinSpeed
                 chkFullscreen.Checked = s.HideOnFullscreen;
                 chkClickThrough.Checked = s.ClickThrough;
 
-                chkStartup.Checked = StartupManager.Enabled;
+                chkStartup.Checked = baselineStartup = StartupManager.Enabled;
                 SetCombo(cbTheme, s.Theme);
                 // a hand-edited interval (e.g. 1500) isn't one of the presets; keep it instead of snapping to 0.25 s on the next change
                 if (!cbInterval.Items.Cast<Item<int>>().Any(i => i.Value == s.UpdateIntervalMs))
@@ -515,13 +560,37 @@ namespace WinSpeed
                 numDailyCap.Value = ClampDec(numDailyCap, s.DailyCapMB);
                 numAlert.Value = ClampDec(numAlert, s.AlertPercent);
                 numRetention.Value = ClampDec(numRetention, s.RetentionDays);
+                lblIfaceWarn.Visible = false;
+                baseline = null;
+                baseline = Read();
             }
             finally { loading = false; }
         }
 
+        /// <summary>
+        /// Applies only what was edited here since the last load. Everything else is taken from the live settings, so values
+        /// the controls can't show exactly (a cap that isn't a round GB figure, an out-of-range offset) stay untouched.
+        /// </summary>
         void Apply()
         {
+            var edited = Read();
+            debounce.Stop(); // after Read: reading a number box commits typed text, which restarts the timer
             var s = app.Settings.Clone();
+            s.Merge(baseline, edited);
+            // the ticked list starts out as the adapters counted automatically, so save it along with the switch to it
+            if (edited.Interfaces != baseline.Interfaces) s.SelectedInterfaces = edited.SelectedInterfaces;
+            baseline = edited;
+            if (s.MonthlyCapMB != app.Settings.MonthlyCapMB || s.DailyCapMB != app.Settings.DailyCapMB || s.AlertPercent != app.Settings.AlertPercent)
+                s.AlertState = "";
+
+            if (chkStartup.Checked != baselineStartup) StartupManager.Enabled = baselineStartup = chkStartup.Checked;
+            if (!s.SameAs(app.Settings)) app.ApplySettings(s);
+        }
+
+        /// <summary>The settings as the controls show them.</summary>
+        Settings Read()
+        {
+            var s = (baseline ?? app.Settings).Clone();
             s.ShowOverlay = chkShowMeter.Checked;
             s.Mode = GetCombo<DisplayMode>(cbMode);
             s.Layout = GetCombo<LayoutMode>(cbLayout);
@@ -553,7 +622,6 @@ namespace WinSpeed
             s.HideOnFullscreen = chkFullscreen.Checked;
             s.ClickThrough = chkClickThrough.Checked;
 
-            var oldTheme = app.Settings.Theme;
             s.Theme = GetCombo<AppTheme>(cbTheme);
             s.UpdateIntervalMs = GetCombo<int>(cbInterval);
             s.Smoothing = (int)numSmoothing.Value;
@@ -581,19 +649,12 @@ namespace WinSpeed
             }
             s.IncludeVirtual = chkVirtual.Checked;
 
-            // the box shows GB rounded to 0.1, so only overwrite the stored MB value when the user actually changed it
-            if (numMonthlyCap.Value != Math.Round(app.Settings.MonthlyCapMB / 1024m, 1))
-                s.MonthlyCapMB = (int)Math.Round(numMonthlyCap.Value * 1024m);
+            s.MonthlyCapMB = (int)Math.Round(numMonthlyCap.Value * 1024m);
             s.BillingDay = (int)numBillingDay.Value;
             s.DailyCapMB = (int)numDailyCap.Value;
             s.AlertPercent = (int)numAlert.Value;
             s.RetentionDays = (int)numRetention.Value;
-            if (s.MonthlyCapMB != app.Settings.MonthlyCapMB || s.DailyCapMB != app.Settings.DailyCapMB || s.AlertPercent != app.Settings.AlertPercent)
-                s.AlertState = "";
-
-            if (chkStartup.Checked != StartupManager.Enabled) StartupManager.Enabled = chkStartup.Checked;
-            app.ApplySettings(s);
-            if (oldTheme != s.Theme) app.ApplyTheme();
+            return s;
         }
     }
 }

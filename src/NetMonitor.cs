@@ -121,21 +121,25 @@ namespace WinSpeed
                 }
                 catch { info.Mac = ""; }
                 info.IsVirtual = DetectVirtual(ni);
+                info.Monitored = MonitorPredicate(info);
             }
             foreach (var gone in map.Keys.Where(k => !seen.Contains(k)).ToList()) map.Remove(gone);
             InterfacesChanged?.Invoke();
+        }
+
+        /// <summary>Re-reads the adapter list now, without taking a sample (which would drop that interval's traffic).</summary>
+        public void RefreshNow()
+        {
+            dirty = false;
+            lastRefresh = clock.Elapsed.TotalSeconds;
+            Refresh();
         }
 
         /// <summary>Take a new sample. Call from the UI thread on a timer.</summary>
         public Sample Next()
         {
             double now = clock.Elapsed.TotalSeconds;
-            if (dirty || now - lastRefresh >= 10)
-            {
-                dirty = false;
-                lastRefresh = now;
-                Refresh();
-            }
+            if (dirty || now - lastRefresh >= 10) RefreshNow();
 
             double dt = lastSample < 0 ? 0 : now - lastSample;
             lastSample = now;

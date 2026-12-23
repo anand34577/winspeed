@@ -13,14 +13,15 @@ namespace WinSpeed
     public enum AppPage { Overview, SpeedTest, Usage, Connection, Meter, Settings, About }
 
     /// <summary>The app window: navigation rail + pages.</summary>
-    sealed class MainWindow : Form
+    sealed class MainWindow : ChromeForm
     {
         readonly TrayApp app;
         readonly NavRail nav = new NavRail();
-        readonly Panel host = new Panel { Dock = DockStyle.Fill, Padding = new Padding(Dpi.S(28), Dpi.S(18), Dpi.S(28), Dpi.S(20)) };
+        readonly Panel host = new Panel { Dock = DockStyle.Fill, Padding = new Padding(Dpi.S(28), Dpi.S(4), Dpi.S(16), Dpi.S(8)) };
         readonly Dictionary<AppPage, Control> pages = new Dictionary<AppPage, Control>();
         readonly List<AppPage?> entryPages = new List<AppPage?>();
         AppPage current = AppPage.Overview;
+        readonly SettingsPages settingsPages;
         int sampleCount;
 
         public MainWindow(TrayApp app)
@@ -30,9 +31,10 @@ namespace WinSpeed
             Icon = TrayIcons.LoadAppIcon(new Size(32, 32));
             Font = SystemFonts.MessageBoxFont;
             StartPosition = FormStartPosition.CenterScreen;
-            ClientSize = new Size(Dpi.S(1080), Dpi.S(720));
-            MinimumSize = new Size(Dpi.S(820), Dpi.S(560));
-            DoubleBuffered = true;
+            // never open larger than the screen (small laptops with display scaling)
+            var area = Screen.FromPoint(Cursor.Position).WorkingArea.Size;
+            MinimumSize = new Size(Math.Min(area.Width, Dpi.S(860)), Math.Min(area.Height, Dpi.S(560)));
+            Size = new Size(Math.Min(area.Width, Dpi.S(1100)), Math.Min(area.Height, Dpi.S(770)));
 
             void Entry(string text, string glyph, AppPage? page)
             {
@@ -54,13 +56,16 @@ namespace WinSpeed
             pages[AppPage.SpeedTest] = BuildSpeedTest();
             pages[AppPage.Usage] = BuildUsage();
             pages[AppPage.Connection] = BuildConnection();
-            var sp = new SettingsPages(app);
-            pages[AppPage.Meter] = sp.MeterPage;
-            pages[AppPage.Settings] = sp.SettingsPage;
+            settingsPages = new SettingsPages(app);
+            pages[AppPage.Meter] = settingsPages.MeterPage;
+            pages[AppPage.Settings] = settingsPages.SettingsPage;
             pages[AppPage.About] = BuildAbout();
-            foreach (var p in pages.Values) { p.Dock = DockStyle.Fill; p.Visible = false; host.Controls.Add(p); }
-
-            Controls.Add(host);
+            foreach (var p in pages.Values)
+            {
+                p.Visible = false;
+                Ui.Batch(p, () => { p.Dock = DockStyle.Fill; p.Font = Font; host.Controls.Add(p); });
+            }
+            Ui.Batch(host, () => Controls.Add(host));
             Controls.Add(nav);
 
             app.Sampled += OnSample;
@@ -72,12 +77,19 @@ namespace WinSpeed
             UpdateOverview();
         }
 
-        protected override void OnHandleCreated(EventArgs e) { base.OnHandleCreated(e); UiTheme.TitleBar(this); }
+        protected override void OnResize(EventArgs e)
+        {
+            base.OnResize(e);
+            if (WindowState != FormWindowState.Minimized) nav.Compact = ClientSize.Width < Dpi.S(1000); // give the pages the room
+        }
+
+        protected override int NavWidth => nav.Width;
 
         public void ApplyTheme()
         {
-            UiTheme.Apply(this);
+            Ui.Batch(this, () => UiTheme.Apply(this));
             host.BackColor = UiTheme.Page;
+            Invalidate();
             foreach (Control c in AllControls(this)) c.Invalidate();
         }
 
@@ -95,11 +107,31 @@ namespace WinSpeed
             current = page;
             int idx = entryPages.IndexOf(page);
             if (idx >= 0 && nav.Selected != idx) nav.Selected = idx;
-            foreach (var kv in pages) kv.Value.Visible = kv.Key == page;
-            if (page == AppPage.Usage) { RefreshIfaceFilter(); RefreshUsage(); }
-            if (page == AppPage.Connection) { RefreshInterfaces(); OnHealth(); }
+            // switch in one repaint instead of control by control
+            bool shown = host.IsHandleCreated && host.Visible;
+            if (shown) SendMessage(host.Handle, WM_SETREDRAW, IntPtr.Zero, IntPtr.Zero);
+            try
+            {
+            Ui.Batch(pages[page], () => { foreach (var kv in pages) kv.Value.Visible = kv.Key == page; });
+            if (page == AppPage.Usage) { RefreshIfaceFilter(); if (!RollOverRange()) RefreshUsage(); }
+            if (page == AppPage.Connection) { RefreshInterfaces(); ShowPublicInfo(); OnHealth(); }
             if (page == AppPage.SpeedTest) RefreshSpeedHistory();
+            if (page == AppPage.Meter || page == AppPage.Settings) settingsPages.Reload(); // adapters may have come or gone
             if (page == AppPage.Overview) UpdateOverview();
+            }
+            finally
+            {
+                if (shown) { SendMessage(host.Handle, WM_SETREDRAW, (IntPtr)1, IntPtr.Zero); host.Refresh(); }
+            }
+        }
+
+        const int WM_SETREDRAW = 0x000B;
+        [System.Runtime.InteropServices.DllImport("user32.dll")] static extern IntPtr SendMessage(IntPtr h, int msg, IntPtr w, IntPtr l);
+
+        protected override void OnFormClosing(FormClosingEventArgs e)
+        {
+            base.OnFormClosing(e);
+            if (!e.Cancel) settingsPages.Dispose();
         }
 
         protected override void OnFormClosed(FormClosedEventArgs e)
@@ -116,7 +148,7 @@ namespace WinSpeed
             if (!Visible || WindowState == FormWindowState.Minimized) return;
             sampleCount++;
             if (current == AppPage.Overview) UpdateOverview();
-            else if (current == AppPage.Usage && sampleCount % 5 == 0 && dtTo.Value.Date >= DateTime.Today) RefreshUsage();
+            else if (current == AppPage.Usage && sampleCount % 5 == 0 && !RollOverRange() && dtTo.Value.Date >= DateTime.Today) RefreshUsage();
         }
 
         static Control Page(string title, string subtitle, Control body)
@@ -133,14 +165,17 @@ namespace WinSpeed
             var card = new Card { Dock = DockStyle.Fill, Margin = new Padding(0, 0, Dpi.S(12), Dpi.S(12)) };
             content.Dock = DockStyle.Fill;
             card.Controls.Add(content);
-            var head = new Panel { Dock = DockStyle.Top, Height = Dpi.S(34) };
+            var head = new Panel { Dock = DockStyle.Top, Height = Dpi.S(42) };
             var lbl = Ui.Label(title, null, 10.5f, FontStyle.Bold);
-            lbl.Location = new Point(0, Dpi.S(2));
+            lbl.Location = new Point(0, Dpi.S(4));
             head.Controls.Add(lbl);
             if (headerRight != null)
             {
-                headerRight.Dock = DockStyle.Right;
+                headerRight.Anchor = AnchorStyles.Top | AnchorStyles.Right;
                 head.Controls.Add(headerRight);
+                void Place() => headerRight.Location = new Point(head.Width - headerRight.Width + (headerRight is FlowLayoutPanel ? Dpi.S(8) : 0), 0); // buttons have a margin on the right
+                head.Resize += (s, e) => Place();
+                headerRight.SizeChanged += (s, e) => Place();
             }
             card.Controls.Add(head);
             return card;
@@ -161,7 +196,9 @@ namespace WinSpeed
             grid.RowStyles.Add(new RowStyle(SizeType.Absolute, Dpi.S(116)));
             grid.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             grid.RowStyles.Add(new RowStyle(SizeType.Absolute, Dpi.S(116)));
-            grid.RowStyles.Add(new RowStyle(SizeType.Absolute, Dpi.S(170)));
+            grid.RowStyles.Add(new RowStyle(SizeType.Absolute, Dpi.S(196)));
+            // in a low window the live graph matters more than the adapter list, which is also on the Connection page
+            grid.Resize += (s, e) => { int h = grid.Height < Dpi.S(560) ? 0 : Dpi.S(196); if (grid.RowStyles[3].Height != h) grid.RowStyles[3].Height = h; };
 
             var tiles = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 4, RowCount = 1, Margin = new Padding(0) };
             for (int i = 0; i < 4; i++) tiles.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 25));
@@ -172,7 +209,7 @@ namespace WinSpeed
             tiles.Controls.Add(tDown, 0, 0); tiles.Controls.Add(tUp, 1, 0); tiles.Controls.Add(tPing, 2, 0); tiles.Controls.Add(tToday, 3, 0);
 
             graph = new SpeedGraph { History = app.History, Formatter = app.Fmt };
-            var window = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = Dpi.S(120) };
+            var window = new DropDown { Width = Dpi.S(120) };
             window.Items.AddRange(new object[] { "Last minute", "Last 5 minutes", "Last 15 minutes", "Last 30 minutes", "Last hour" });
             window.SelectedIndex = 0;
             window.SelectedIndexChanged += (s, e) => { graph.WindowSeconds = new[] { 60, 300, 900, 1800, 3600 }[window.SelectedIndex]; graph.Invalidate(); };
@@ -200,7 +237,7 @@ namespace WinSpeed
             lvLive.Columns.Add("Download", Dpi.S(110), HorizontalAlignment.Right);
             lvLive.Columns.Add("Upload", Dpi.S(110), HorizontalAlignment.Right);
             lvLive.Columns.Add("Link", Dpi.S(90), HorizontalAlignment.Right);
-            lvLive.Columns.Add("Counted", Dpi.S(70));
+            lvLive.Columns.Add("Counted", Dpi.S(80));
             var listCard = CardWith("Network adapters", lvLive);
 
             grid.Controls.Add(tiles, 0, 0);
@@ -219,7 +256,7 @@ namespace WinSpeed
             var h = app.Health;
             if (!app.Settings.PingEnabled) { tPing.ValueColor = Color.Empty; tPing.Set(h.Offline ? "Offline" : "Online", "Ping monitoring is off"); }
             else if (h.Offline) { tPing.ValueColor = UiTheme.Danger; tPing.Set("Offline", h.OfflineSince.HasValue ? "since " + h.OfflineSince.Value.ToString("t", CultureInfo.CurrentCulture) : ""); }
-            else { tPing.ValueColor = Color.Empty; tPing.Set(h.LatencyMs.HasValue ? h.LatencyMs.Value.ToString("0") + " ms" : "…", $"Jitter {h.JitterMs:0} ms  •  loss {h.LossPercent:0}%  •  {app.Settings.PingHost}"); }
+            else { tPing.ValueColor = Color.Empty; tPing.Set(h.LatencyMs.HasValue ? h.LatencyMs.Value.ToString("0") + " ms" : "…", $"Jitter {h.JitterMs:0} ms  •  loss {h.LossPercent:0}%"); }
             tToday.Set(SpeedFormatter.FormatBytes(app.TodayRx + app.TodayTx), $"↓ {SpeedFormatter.FormatBytes(app.TodayRx)}   ↑ {SpeedFormatter.FormatBytes(app.TodayTx)}");
 
             var pct = app.CapPercent(out long cap);
@@ -286,7 +323,7 @@ namespace WinSpeed
         // ================================================================ SPEED TEST
 
         Gauge gauge;
-        Button btnTest;
+        Button btnTest, btnExportTests, btnClearTests;
         StatTile sPing, sJitter, sDown, sUp;
         Label lblServer;
         DbListView lvTests;
@@ -298,18 +335,19 @@ namespace WinSpeed
             grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 45));
             grid.RowStyles.Add(new RowStyle(SizeType.Absolute, Dpi.S(360)));
             grid.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+            grid.Resize += (s, e) => { int h = Math.Max(Dpi.S(290), Math.Min(Dpi.S(360), grid.Height - Dpi.S(190))); if (grid.RowStyles[0].Height != h) grid.RowStyles[0].Height = h; };
 
             var gaugeBody = new Panel();
             gauge = new Gauge { Dock = DockStyle.Fill };
             var bar = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = Dpi.S(48), FlowDirection = FlowDirection.LeftToRight, WrapContents = false };
-            btnTest = Ui.Button("   Start test   ", (s, e) => { if (app.SpeedTestRunning) app.CancelSpeedTest(); else app.StartSpeedTest(); }, true);
+            btnTest = Ui.Button("Start test", (s, e) => { if (app.SpeedTestRunning) app.CancelSpeedTest(); else app.StartSpeedTest(); }, true);
             btnTest.Font = new Font(Font.FontFamily, 11f, FontStyle.Bold);
             btnTest.MinimumSize = new Size(Dpi.S(160), Dpi.S(40));
             lblServer = Ui.Label("Measured against Cloudflare's global network (speed.cloudflare.com).", "muted");
             lblServer.Margin = new Padding(Dpi.S(6), Dpi.S(12), 0, 0);
             bar.Controls.Add(btnTest);
             bar.Controls.Add(lblServer);
-            bar.Resize += (s, e) => btnTest.Margin = new Padding(Math.Max(0, (bar.Width - btnTest.Width) / 2 - Dpi.S(4)), 0, 0, 0);
+            bar.Resize += (s, e) => btnTest.Margin = new Padding(Math.Max(0, (bar.Width - btnTest.Width) / 2), 0, 0, 0);
             lblServer.Visible = false;
             gaugeBody.Controls.Add(gauge);
             gaugeBody.Controls.Add(bar);
@@ -333,7 +371,7 @@ namespace WinSpeed
             results.SetColumnSpan(note, 2);
             ShowLastResult();
 
-            lvTests = new DbListView();
+            lvTests = new DbListView { EmptyText = "No speed tests yet. Results are listed here after each test." };
             lvTests.Columns.Add("Date", Dpi.S(170));
             lvTests.Columns.Add("Download", Dpi.S(110), HorizontalAlignment.Right);
             lvTests.Columns.Add("Upload", Dpi.S(110), HorizontalAlignment.Right);
@@ -342,8 +380,8 @@ namespace WinSpeed
             lvTests.Columns.Add("Server", Dpi.S(120));
             lvTests.Columns.Add("Public IP", Dpi.S(150));
             var hdr = new FlowLayoutPanel { AutoSize = true, WrapContents = false };
-            hdr.Controls.Add(Ui.Button("Export CSV", (s, e) => ExportTests()));
-            hdr.Controls.Add(Ui.Button("Clear history", (s, e) =>
+            hdr.Controls.Add(btnExportTests = Ui.Button("Export CSV", (s, e) => ExportTests()));
+            hdr.Controls.Add(btnClearTests = Ui.Button("Clear history", (s, e) =>
             {
                 if (MessageBox.Show(this, "Delete all speed test results?", "WinSpeed", MessageBoxButtons.OKCancel, MessageBoxIcon.Question) == DialogResult.OK)
                 { app.SpeedTests.Clear(); RefreshSpeedHistory(); }
@@ -359,16 +397,17 @@ namespace WinSpeed
 
         static string Mbps(double bps) => (bps * 8 / 1e6).ToString(bps * 8 / 1e6 >= 100 ? "0" : "0.0", CultureInfo.CurrentCulture) + " Mbps";
 
-        void ShowLastResult()
+        void ShowLastResult(bool onGauge = true)
         {
             var r = app.SpeedTests.Items.LastOrDefault();
             if (r == null)
             {
                 sDown.Set("—", "No test yet"); sUp.Set("—", ""); sPing.Set("—", ""); sJitter.Set("—", "");
+                if (onGauge && !app.SpeedTestRunning) { gauge.ArcColor = Palette.Download; gauge.Phase = "Ready"; gauge.Detail = ""; gauge.Mbps = 0; }
                 return;
             }
             string when = r.Time.ToString("g", CultureInfo.CurrentCulture);
-            if (!app.SpeedTestRunning && gauge != null)
+            if (onGauge && !app.SpeedTestRunning)
             {
                 gauge.ArcColor = Palette.Download;
                 gauge.Phase = "Last result";
@@ -381,7 +420,7 @@ namespace WinSpeed
             sJitter.Set(r.JitterMs.ToString("0.0") + " ms", "Server " + (r.Server.Length > 0 ? r.Server : "—"));
         }
 
-        void RefreshSpeedHistory()
+        void RefreshSpeedHistory(bool onGauge = true)
         {
             lvTests.BeginUpdate();
             lvTests.Items.Clear();
@@ -392,13 +431,14 @@ namespace WinSpeed
                     r.PingMs.ToString("0") + " ms", r.JitterMs.ToString("0.0") + " ms", r.Server, M(r.Ip)
                 }));
             lvTests.EndUpdate();
-            ShowLastResult();
+            btnExportTests.Enabled = btnClearTests.Enabled = lvTests.Items.Count > 0;
+            ShowLastResult(onGauge);
             UpdateTestButton();
         }
 
         void UpdateTestButton()
         {
-            btnTest.Text = app.SpeedTestRunning ? "   Cancel   " : (app.SpeedTests.Items.Count > 0 ? "   Test again   " : "   Start test   ");
+            btnTest.Text = app.SpeedTestRunning ? "Cancel" : app.SpeedTests.Items.Count > 0 ? "Test again" : "Start test";
         }
 
         void OnSpeedTestProgress(string phase, double frac, double value)
@@ -437,7 +477,7 @@ namespace WinSpeed
                 gauge.ArcColor = UiTheme.Danger; gauge.Mbps = 0;
                 gauge.Phase = error == null ? "Cancelled" : "Test failed"; gauge.Detail = error ?? "";
             }
-            RefreshSpeedHistory();
+            RefreshSpeedHistory(false); // leave the outcome (or the error) on the gauge
         }
 
         void ExportTests()
@@ -482,21 +522,21 @@ namespace WinSpeed
         Control BuildUsage()
         {
             var bar = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, WrapContents = true, Padding = new Padding(0, 0, 0, Dpi.S(8)) };
-            cbRange = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = Dpi.S(170) };
+            cbRange = new DropDown { Width = Dpi.S(170) };
             cbRange.Items.AddRange(Ranges);
-            dtFrom = new DateTimePicker { Format = DateTimePickerFormat.Short, Width = Dpi.S(115) };
-            dtTo = new DateTimePicker { Format = DateTimePickerFormat.Short, Width = Dpi.S(115) };
-            cbGroup = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = Dpi.S(90) };
+            dtFrom = new DateBox { Width = Dpi.S(115) };
+            dtTo = new DateBox { Width = Dpi.S(115) };
+            cbGroup = new DropDown { Width = Dpi.S(90) };
             cbGroup.Items.AddRange(new object[] { "Hour", "Day", "Month", "Year" });
-            cbIface = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = Dpi.S(210) };
-            chkHideEmpty = new CheckBox { Text = "Hide empty", Checked = true, AutoSize = true, Margin = new Padding(Dpi.S(8), Dpi.S(6), Dpi.S(8), 0) };
+            cbIface = new DropDown { Width = Dpi.S(210) };
+            chkHideEmpty = new Switch("Hide empty") { Checked = true, Margin = new Padding(0, Dpi.S(2), Dpi.S(16), 0) };
             chkHideEmpty.CheckedChanged += (s, e) => RefreshUsage();
 
             void Pair(string label, Control c)
             {
                 var p = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Margin = new Padding(0, 0, Dpi.S(10), Dpi.S(4)) };
                 var l = Ui.Label(label, "muted");
-                l.Margin = new Padding(0, Dpi.S(6), Dpi.S(4), 0);
+                l.Margin = new Padding(0, Dpi.S(7), Dpi.S(4), 0);
                 p.Controls.Add(l);
                 p.Controls.Add(c);
                 bar.Controls.Add(p);
@@ -519,7 +559,7 @@ namespace WinSpeed
                 lvUsage.Items[li].Selected = true;
                 lvUsage.EnsureVisible(li);
             };
-            lvUsage = new DbListView { Dock = DockStyle.Fill };
+            lvUsage = new DbListView { Dock = DockStyle.Fill, EmptyText = "Nothing recorded for this range. Try a longer range or another adapter." };
             lvUsage.Columns.Add("Period", Dpi.S(240));
             lvUsage.Columns.Add("Download", Dpi.S(130), HorizontalAlignment.Right);
             lvUsage.Columns.Add("Upload", Dpi.S(130), HorizontalAlignment.Right);
@@ -537,10 +577,11 @@ namespace WinSpeed
             body.Controls.Add(new Panel { Dock = DockStyle.Top, Height = Dpi.S(10) });
             body.Controls.Add(chart);
             body.Controls.Add(lblUsageTotal);
+            body.Resize += (s, e) => chart.Height = Math.Max(Dpi.S(130), Math.Min(Dpi.S(220), body.Height * 45 / 100));
             var card = CardWith("History", body);
             card.Margin = new Padding(0);
 
-            var wrap = new Panel();
+            var wrap = new Panel { Padding = new Padding(0, 0, Dpi.S(12), Dpi.S(12)) };
             wrap.Controls.Add(card);
             wrap.Controls.Add(bar);
             card.Dock = DockStyle.Fill;
@@ -561,7 +602,7 @@ namespace WinSpeed
 
             RefreshIfaceFilter();
             cbRange.SelectedIndex = 3;
-            return Page("Data usage", "How much data you used — by hour, day, month or year, per adapter. Double-click a row to drill down.", wrap);
+            return Page("Data usage", "How much data you used. Double-click a row to see it in more detail.", wrap);
         }
 
         void RefreshIfaceFilter()
@@ -585,10 +626,20 @@ namespace WinSpeed
             suppressRange = false;
         }
 
+        DateTime rangeDay;
+
+        /// <summary>"Today", "Last 7 days" and the like move on at midnight, also while the window stays open.</summary>
+        bool RollOverRange()
+        {
+            if (rangeDay == DateTime.Today || cbRange.SelectedIndex == Ranges.Length - 1) return false;
+            ApplyRange();
+            return true;
+        }
+
         void ApplyRange()
         {
             if (suppressRange) return;
-            var today = DateTime.Today;
+            var today = rangeDay = DateTime.Today;
             DateTime from = today, to = today;
             Grouping g = Grouping.Day;
             switch (cbRange.SelectedIndex)
@@ -724,30 +775,34 @@ namespace WinSpeed
             cStatus = new StatTile("Internet", Glyph.Wifi, () => app.Health.Offline ? UiTheme.Danger : UiTheme.Success);
             cIp = new StatTile("Public IP", Glyph.Globe, () => UiTheme.Accent);
             cIsp = new StatTile("Provider (ISP)", Glyph.Network, () => Color.FromArgb(0x8B, 0x5C, 0xF6));
-            cLoc = new StatTile("Location", Glyph.Home, () => Color.FromArgb(0x0E, 0xA5, 0xA5));
+            cLoc = new StatTile("Location", Glyph.Pin, () => Color.FromArgb(0x0E, 0xA5, 0xA5));
             tiles.Controls.Add(cStatus, 0, 0); tiles.Controls.Add(cIp, 1, 0); tiles.Controls.Add(cIsp, 2, 0); tiles.Controls.Add(cLoc, 3, 0);
             var reveal = new LinkLabel { Text = "Show", AutoSize = true };
             reveal.LinkClicked += async (s, e) =>
             {
                 reveal.Text = "Looking up…";
-                var info = await PublicInfoService.FetchAsync();
+                reveal.Enabled = false;
+                publicInfo = await PublicInfoService.FetchAsync();
+                if (IsDisposed) return;
+                reveal.Enabled = true;
                 reveal.Text = "Refresh";
                 reveal.Location = new Point(cIp.Width - reveal.Width - Dpi.S(16), Dpi.S(19));
-                cIp.Set(info.Ip.Length > 0 ? M(info.Ip) : "Unavailable", info.Colo.Length > 0 ? "Cloudflare edge " + info.Colo : "");
-                cIsp.Set(info.Isp.Length > 0 ? info.Isp : "—", "");
-                cLoc.Set(string.Join(", ", new[] { info.City, info.Country }.Where(x => x.Length > 0)) is string loc && loc.Length > 0 ? loc : "—", "approximate, from IP address");
+                ShowPublicInfo();
             };
             cIp.Controls.Add(reveal);
+            var hint = new ToolTip();
+            hint.SetToolTip(reveal, "Asks cloudflare.com and ipinfo.io for your public address");
+            reveal.Disposed += (s, e) => hint.Dispose();
             cIp.Resize += (s, e) => reveal.Location = new Point(cIp.Width - reveal.Width - Dpi.S(16), Dpi.S(19));
-            cIp.Set("Hidden", "Click Show to look up (uses cloudflare.com and ipinfo.io)");
+            cIp.Set("Hidden", "Not looked up yet");
             cIsp.Set("—", ""); cLoc.Set("—", "");
 
             lvIf = new DbListView { FitColumns = false };
-            foreach (var (name, w) in new[] { ("Name", 150), ("Description", 230), ("Type", 100), ("Status", 80), ("Counted", 60), ("Link speed", 80),
+            foreach (var (name, w) in new[] { ("Name", 150), ("Description", 230), ("Type", 100), ("Status", 80), ("Counted", 80), ("Link speed", 95),
                                               ("MAC address", 130), ("IPv4", 120), ("IPv6", 200), ("Gateway", 110), ("DNS", 160), ("Received", 90), ("Sent", 90) })
                 lvIf.Columns.Add(name, Dpi.S(w));
             var hdr = new FlowLayoutPanel { AutoSize = true, WrapContents = false };
-            hdr.Controls.Add(Ui.Button("Refresh", (s, e) => { app.Monitor.Invalidate(); app.Monitor.Next(); RefreshInterfaces(); }));
+            hdr.Controls.Add(Ui.Button("Refresh", (s, e) => { app.Monitor.RefreshNow(); RefreshInterfaces(); }));
             hdr.Controls.Add(Ui.Button("Copy details", (s, e) => CopyInterfaces()));
             hdr.Controls.Add(Ui.Button("Choose counted adapters", (s, e) => ShowPage(AppPage.Settings)));
             var card = CardWith("Network adapters", lvIf, hdr);
@@ -755,6 +810,19 @@ namespace WinSpeed
             grid.Controls.Add(tiles, 0, 0);
             grid.Controls.Add(card, 0, 1);
             return Page("Connection", "Internet status, public IP and every network adapter on this PC", grid);
+        }
+
+        PublicInfo publicInfo;
+
+        /// <summary>Also called when the page opens, so switching on privacy mode masks an address that was already looked up.</summary>
+        void ShowPublicInfo()
+        {
+            var info = publicInfo;
+            if (info == null) return;
+            cIp.Set(info.Ip.Length > 0 ? M(info.Ip) : "Unavailable", info.Colo.Length > 0 ? "Cloudflare edge " + info.Colo : "");
+            cIsp.Set(info.Isp.Length > 0 ? info.Isp : "—", "");
+            var loc = string.Join(", ", new[] { info.City, info.Country }.Where(x => x.Length > 0));
+            cLoc.Set(loc.Length > 0 ? loc : "—", "approximate, from IP address");
         }
 
         void OnHealth()
@@ -816,13 +884,17 @@ namespace WinSpeed
 
         Control BuildAbout()
         {
-            var card = new Card { Dock = DockStyle.Top, Height = Dpi.S(380), Padding = new Padding(Dpi.S(28)) };
+            var card = new Card { Dock = DockStyle.Top, Height = Dpi.S(320), Padding = new Padding(Dpi.S(28)) };
             var flow = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown, WrapContents = false };
-            var logo = new PictureBox { Size = new Size(Dpi.S(64), Dpi.S(64)), SizeMode = PictureBoxSizeMode.Zoom, Margin = new Padding(0, 0, 0, Dpi.S(10)) };
+            var logo = new PictureBox { Size = new Size(Dpi.S(64), Dpi.S(64)), SizeMode = PictureBoxSizeMode.Zoom, Margin = new Padding(0, 0, Dpi.S(14), 0) };
             using (var ic = TrayIcons.LoadAppIcon(new Size(256, 256))) logo.Image = ic.ToBitmap();
-            flow.Controls.Add(logo);
-            flow.Controls.Add(Ui.Label("WinSpeed", null, 20f, FontStyle.Bold));
-            flow.Controls.Add(Ui.Label($"Version {Program.Version}  •  Free & open source (MIT licence)", "muted"));
+            var head = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Margin = new Padding(0) };
+            var titles = new FlowLayoutPanel { AutoSize = true, FlowDirection = FlowDirection.TopDown, WrapContents = false, Margin = new Padding(0) };
+            head.Controls.Add(logo);
+            head.Controls.Add(titles);
+            flow.Controls.Add(head);
+            titles.Controls.Add(Ui.Label("WinSpeed", null, 20f, FontStyle.Bold));
+            titles.Controls.Add(Ui.Label($"Version {Program.Version}  •  Free & open source (MIT licence)", "muted"));
             var desc = Ui.Label("A tiny, privacy-friendly internet speed meter for the Windows taskbar — live speeds, data usage history, speed tests and data-cap alerts. No ads, no telemetry, no account.");
             desc.MaximumSize = new Size(Dpi.S(620), 0);
             desc.Margin = new Padding(0, Dpi.S(12), 0, Dpi.S(16));
@@ -840,12 +912,13 @@ namespace WinSpeed
 
             var info = Ui.Label($"Data folder: {Settings.DataDir}{(Settings.IsPortable ? "  (portable mode)" : "")}\n" +
                                 $"Show / hide hotkey: {(string.IsNullOrEmpty(app.Settings.Hotkey) ? "none" : app.Settings.Hotkey)}\n" +
-                                "Speed tests use Cloudflare's public speed-test service. Nothing else leaves your PC unless you ask for it.", "muted");
+                                "Goes online for: ping and the daily update check (both can be switched off), speed tests and public IP lookups you start.", "muted");
+            info.MaximumSize = new Size(Dpi.S(700), 0);
             info.Margin = new Padding(0, Dpi.S(16), 0, 0);
             flow.Controls.Add(info);
             card.Controls.Add(flow);
 
-            var wrap = new Panel();
+            var wrap = new Panel { Padding = new Padding(0, 0, Dpi.S(12), 0) };
             wrap.Controls.Add(card);
             return Page("About", "Made with care — contributions welcome", wrap);
         }

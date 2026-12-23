@@ -20,6 +20,21 @@ namespace WinSpeed
             Height = Dpi.S(104);
             Margin = new Padding(0, 0, Dpi.S(12), Dpi.S(12));
             Dock = DockStyle.Fill;
+            Disposed += (s, e) => tip.Dispose();
+        }
+
+        readonly ToolTip tip = new ToolTip();
+        string tipText = "";
+
+        /// <summary>Offers the full text as a tooltip when it doesn't fit.</summary>
+        protected override void OnMouseEnter(EventArgs e)
+        {
+            string t = "";
+            using (var f = new Font(Font.FontFamily, 12f, FontStyle.Bold))
+                if (TextRenderer.MeasureText(value, f).Width > Width - Dpi.S(32)) t = value;
+            if (TextRenderer.MeasureText(sub, Font).Width > Width - Dpi.S(32)) t += (t.Length > 0 ? "\n" : "") + sub;
+            if (t != tipText) tip.SetToolTip(this, tipText = t);
+            base.OnMouseEnter(e);
         }
 
         public void Set(string value, string sub)
@@ -50,9 +65,14 @@ namespace WinSpeed
             using (var b = new SolidBrush(UiTheme.Muted))
                 g.DrawString(caption, Font, b, bubble.Right + Dpi.S(8), Dpi.S(19));
 
-            using (var f = new Font(Font.FontFamily, 18f, FontStyle.Bold))
+            // a smaller headline beats a cut-off one
+            float pt = 18f;
+            for (; pt > 12f; pt -= 1f)
+                using (var f = new Font(Font.FontFamily, pt, FontStyle.Bold))
+                    if (g.MeasureString(value, f).Width <= Width - pad * 2) break;
+            using (var f = new Font(Font.FontFamily, pt, FontStyle.Bold))
             using (var b = new SolidBrush(ValueColor.IsEmpty ? UiTheme.Text : ValueColor))
-            using (var sf = new StringFormat { Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap })
+            using (var sf = new StringFormat { Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap, LineAlignment = StringAlignment.Center })
                 g.DrawString(value, f, b, new RectangleF(pad - Dpi.S(2), Dpi.S(46), Width - pad * 2, Dpi.S(34)), sf);
 
             using (var b = new SolidBrush(UiTheme.Muted))
@@ -65,16 +85,18 @@ namespace WinSpeed
     sealed class Gauge : Control, ThemedControl
     {
         double mbps;
+        readonly Anim needle;
         public string Phase = "Ready", Detail = "";
         public Color ArcColor = Palette.Download;
 
         public Gauge()
         {
             SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
+            needle = new Anim(this);
         }
 
         public void OnThemeChanged() => Invalidate();
-        public double Mbps { get => mbps; set { mbps = Math.Max(0, value); Invalidate(); } }
+        public double Mbps { get => mbps; set { mbps = Math.Max(0, value); needle.Go(Map(mbps)); Invalidate(); } }
 
         static readonly double[] Ticks = { 0, 5, 10, 50, 100, 250, 500, 1000 };
 
@@ -103,7 +125,7 @@ namespace WinSpeed
 
             using (var pen = new Pen(UiTheme.Surface2, thick) { StartCap = LineCap.Round, EndCap = LineCap.Round })
                 g.DrawArc(pen, rect, start, sweep);
-            float val = (float)(Map(mbps) * sweep);
+            float val = (float)(needle.Value * sweep);
             if (val > 0.5f)
                 using (var pen = new Pen(ArcColor, thick) { StartCap = LineCap.Round, EndCap = LineCap.Round })
                     g.DrawArc(pen, rect, start, val);
@@ -111,6 +133,7 @@ namespace WinSpeed
             // tick labels
             var c = new PointF(rect.X + rect.Width / 2, rect.Y + rect.Height / 2);
             float rLabel = rect.Width / 2 - thick - Dpi.S(12);
+            if (size >= Dpi.S(200)) // no room for them inside a small dial
             using (var b = new SolidBrush(UiTheme.Muted))
             using (var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
                 for (int i = 0; i < Ticks.Length; i++)

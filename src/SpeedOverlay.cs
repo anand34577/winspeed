@@ -406,12 +406,18 @@ namespace WinSpeed
             {
                 if (s.FloatX == -1 && s.FloatY == -1) return AutoLocation(tb, w, h);
                 var p = new Point(s.FloatX, s.FloatY);
-                var vs = SystemInformation.VirtualScreen;
-                if (!vs.IntersectsWith(new Rectangle(p, new Size(w, h)))) return AutoLocation(tb, w, h);
-                return p;
+                return OnAnyScreen(p, w, h) ? p : AutoLocation(tb, w, h);
             }
             var a = AutoLocation(tb, w, h);
-            return new Point(a.X + s.OffsetX, a.Y + s.OffsetY);
+            var moved = new Point(a.X + s.OffsetX, a.Y + s.OffsetY);
+            // an offset saved on a larger display could put the meter out of sight on this one
+            return OnAnyScreen(moved, w, h) ? moved : a;
+        }
+
+        static bool OnAnyScreen(Point p, int w, int h)
+        {
+            var r = new Rectangle(p, new Size(w, h));
+            return Screen.AllScreens.Any(sc => sc.Bounds.IntersectsWith(r));
         }
 
         void Push(Bitmap bmp, Point loc)
@@ -466,6 +472,7 @@ namespace WinSpeed
 
         protected override void OnMouseMove(MouseEventArgs e)
         {
+            if (mouseDown && (e.Button & MouseButtons.Left) == 0) EndDrag(); // the button-up went to another window
             if (mouseDown)
             {
                 var c = Cursor.Position;
@@ -484,13 +491,8 @@ namespace WinSpeed
         {
             if (e.Button == MouseButtons.Left && mouseDown)
             {
-                mouseDown = false;
                 Capture = false;
-                if (dragging)
-                {
-                    dragging = false;
-                    CommitDrag();
-                }
+                EndDrag();
             }
             else if (e.Button == MouseButtons.Right && MeterMenu != null)
             {
@@ -499,6 +501,14 @@ namespace WinSpeed
                 MeterMenu.Show(Cursor.Position);
             }
             base.OnMouseUp(e);
+        }
+
+        void EndDrag()
+        {
+            mouseDown = false;
+            if (!dragging) return;
+            dragging = false;
+            CommitDrag();
         }
 
         void CommitDrag()

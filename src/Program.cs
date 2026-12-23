@@ -45,6 +45,7 @@ namespace WinSpeed
             {
                 if (!created)
                 {
+                    if (fromStartup && target.Length == 0 && !exitRequest) return 0; // signing in shouldn't pop up the window
                     // Already running: ask the running copy to show itself (or quit).
                     try
                     {

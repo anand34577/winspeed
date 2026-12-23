@@ -4,7 +4,7 @@ Everything here can be changed in the app. Settings are also saved as plain `key
 
 **Backup:** Settings → History, backup & reset → **Export settings…** / **Import settings…** saves or loads a copy, which is handy for moving to a new PC.
 
-Colours are written as `#AARRGGBB`.
+Colours are written as `#AARRGGBB` or `#RRGGBB`.
 
 ## General
 
@@ -93,7 +93,7 @@ Colours are written as `#AARRGGBB`.
 | `DailyCapMB` | `0` | Daily limit in MB (0 = none) |
 | `BillingDay` | `1` | 1–28 |
 | `AlertPercent` | `90` | First warning at this percentage |
-| `RetentionDays` | `400` | Days of hourly history to keep (0 = forever) |
+| `RetentionDays` | `400` | Days of hourly history to keep (0 = forever). The current billing period is always kept |
 
 ## Internal (managed by the app)
 

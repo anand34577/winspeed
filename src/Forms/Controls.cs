@@ -57,6 +57,7 @@ namespace WinSpeed
         {
             var g = e.Graphics;
             g.Clear(Palette.Surface);
+            g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
             if (History == null || Formatter == null) return;
             g.SmoothingMode = SmoothingMode.AntiAlias;
 
@@ -74,6 +75,8 @@ namespace WinSpeed
                 if (ShowDownload) max = Math.Max(max, p.Rx);
                 if (ShowUpload) max = Math.Max(max, p.Tx);
             }
+
+            pts = Thin(pts, t0, WindowSeconds, plot.Width);
 
             double div = Formatter.ScaleFor(Math.Max(max, 1), out string unit);
             double top_ = NiceScale.Ceil(Math.Max(max / div, 1e-9) * 1.08);
@@ -96,7 +99,6 @@ namespace WinSpeed
                     float x = plot.Left + plot.Width * i / 4f;
                     int secsAgo = WindowSeconds - WindowSeconds * i / 4;
                     string lbl = secsAgo == 0 ? "now" : secsAgo >= 120 ? $"-{secsAgo / 60}m" : $"-{secsAgo}s";
-                    g.DrawLine(gridPen, x, plot.Top, x, plot.Bottom);
                     g.DrawString(lbl, Font, axisBrush, new RectangleF(x - 40, plot.Bottom + Dpi.S(4), 80, 20), sfC);
                 }
             }
@@ -143,6 +145,24 @@ namespace WinSpeed
             }
         }
 
+        /// <summary>Keeps the highest value per pixel when there are more samples than pixels, so peaks stay visible and drawing stays cheap.</summary>
+        internal static List<SpeedHistory.Point> Thin(List<SpeedHistory.Point> pts, DateTime from, double seconds, int pixels)
+        {
+            if (pts.Count <= pixels * 2) return pts;
+            var res = new List<SpeedHistory.Point>(pixels + 1);
+            int last = -1;
+            foreach (var p in pts)
+            {
+                int px = (int)((p.T - from).TotalSeconds / seconds * pixels);
+                if (px != last) { res.Add(p); last = px; continue; }
+                var top = res[res.Count - 1];
+                top.Rx = Math.Max(top.Rx, p.Rx);
+                top.Tx = Math.Max(top.Tx, p.Tx);
+                res[res.Count - 1] = top;
+            }
+            return res;
+        }
+
         static void DrawSeries(Graphics g, List<SpeedHistory.Point> pts, bool rx, Func<DateTime, float> X, Func<double, float> Y,
             Rectangle plot, Color color, bool fill)
         {
@@ -154,7 +174,7 @@ namespace WinSpeed
                 line.CopyTo(poly, 0);
                 poly[line.Length] = new PointF(line[line.Length - 1].X, plot.Bottom);
                 poly[line.Length + 1] = new PointF(line[0].X, plot.Bottom);
-                using (var b = new SolidBrush(Color.FromArgb(46, color))) g.FillPolygon(b, poly);
+                using (var b = new LinearGradientBrush(new Rectangle(plot.X, plot.Y - 1, plot.Width, plot.Height + 2), Color.FromArgb(90, color), Color.FromArgb(8, color), 90f)) g.FillPolygon(b, poly);
             }
             using (var pen = new Pen(color, Dpi.Scale * 1.6f) { LineJoin = LineJoin.Round }) g.DrawLines(pen, line);
         }
@@ -174,7 +194,7 @@ namespace WinSpeed
             BackColor = Palette.Surface;
         }
 
-        public void SetData(List<UsageRow> data, Grouping g) { rows = data; grouping = g; hover = -1; Invalidate(); }
+        public void SetData(List<UsageRow> data, Grouping g) { rows = data; grouping = g; if (hover >= data.Count) hover = -1; Invalidate(); }
 
         Rectangle Plot => new Rectangle(Dpi.S(70), Dpi.S(26), Math.Max(10, Width - Dpi.S(82)), Math.Max(10, Height - Dpi.S(52)));
 
@@ -226,6 +246,7 @@ namespace WinSpeed
         {
             var g = e.Graphics;
             g.Clear(Palette.Surface);
+            g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
             var plot = Plot;
             using (var axisBrush = new SolidBrush(Palette.Axis))
             {

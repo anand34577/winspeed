@@ -57,6 +57,33 @@ jobs:
           if (Test-Path dist/app/Data/error.log) { Get-Content dist/app/Data/error.log; throw "error.log was written" }
           Remove-Item dist/app/portable, dist/app/Data -Recurse -Force -ErrorAction SilentlyContinue
 
+      - name: Installer test (install, update, uninstall)
+        shell: pwsh
+        timeout-minutes: 5
+        run: |
+          $setup = (Get-ChildItem dist/WinSpeed-Setup-*.exe).FullName
+          $dir = "$env:LOCALAPPDATA\Programs\WinSpeed"
+          $run = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run"
+          function Startup { (Get-ItemProperty $run -ErrorAction SilentlyContinue).WinSpeed }
+          function Install { $p = Start-Process $setup "/VERYSILENT /SUPPRESSMSGBOXES /CURRENTUSER" -Wait -PassThru; if ($p.ExitCode) { throw "Setup failed: $($p.ExitCode)" } }
+
+          Install
+          if (-not (Test-Path "$dir\WinSpeed.exe")) { throw "WinSpeed.exe was not installed" }
+          if (-not (Startup)) { throw "A first install should start WinSpeed with Windows" }
+
+          Remove-ItemProperty $run -Name WinSpeed   # what the app's own option does
+          Install
+          if (Startup) { throw "An update switched 'Start with Windows' back on" }
+
+          Set-ItemProperty $run -Name WinSpeed -Value "`"$dir\WinSpeed.exe`" --startup"
+          Install
+          if (-not (Startup)) { throw "An update switched 'Start with Windows' off" }
+
+          Start-Process "$dir\unins000.exe" "/VERYSILENT /SUPPRESSMSGBOXES" -Wait
+          for ($i = 0; $i -lt 20 -and (Test-Path "$dir\WinSpeed.exe"); $i++) { Start-Sleep 1 }
+          if (Test-Path "$dir\WinSpeed.exe") { throw "Uninstall left WinSpeed.exe behind" }
+          if (Startup) { throw "Uninstall left the startup entry behind" }
+
       - uses: actions/upload-artifact@v7
         with:
           name: WinSpeed-${{ github.sha }}

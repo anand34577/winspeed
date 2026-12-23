@@ -102,6 +102,62 @@ namespace WinSpeed.Tests
         }
 
         [Fact]
+        public void SixDigitColourIsOpaque()
+        {
+            var path = TempFile();
+            try
+            {
+                File.WriteAllText(path, "DownloadColor=#29B6F6\nUploadColor=#80112233\n");
+                var r = Settings.Load(path);
+                Assert.Equal(unchecked((int)0xFF29B6F6), r.DownloadColor.ToArgb());
+                Assert.Equal(unchecked((int)0x80112233), r.UploadColor.ToArgb());
+            }
+            finally { File.Delete(path); }
+        }
+
+        [Fact]
+        public void ImportRejectsOtherFiles()
+        {
+            var path = TempFile();
+            try
+            {
+                File.WriteAllText(path, "hello\nname=value\n");
+                Assert.Throws<InvalidDataException>(() => Settings.Import(path));
+                new Settings { Decimals = 2 }.Export(path);
+                Assert.Equal(2, Settings.Import(path).Decimals);
+            }
+            finally { File.Delete(path); }
+        }
+
+        [Fact]
+        public void UnreadableFileIsBackedUpBeforeItIsReplaced()
+        {
+            var path = TempFile();
+            try
+            {
+                File.WriteAllText(path, "Decimals=2\n");
+                Settings s;
+                using (new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.None)) s = Settings.Load(path);
+                Assert.False(s.FirstRun); // an existing user must not get the welcome screen
+                s.Save(path);
+                Assert.Equal("Decimals=2\n", File.ReadAllText(path + ".bak"));
+            }
+            finally { File.Delete(path); File.Delete(path + ".bak"); }
+        }
+
+        [Fact]
+        public void MergeKeepsChangesMadeElsewhere()
+        {
+            var shown = new Settings();
+            var edited = shown.Clone(); edited.Decimals = 1;                      // changed on the settings page
+            var live = shown.Clone(); live.Unit = UnitMode.MegaBits; live.OffsetX = -40; // changed from the tray menu / by dragging
+            live.Merge(shown, edited);
+            Assert.Equal(1, live.Decimals);
+            Assert.Equal(UnitMode.MegaBits, live.Unit);
+            Assert.Equal(-40, live.OffsetX);
+        }
+
+        [Fact]
         public void LoadIgnoresGarbageLines()
         {
             var path = TempFile();
@@ -132,6 +188,9 @@ namespace WinSpeed.Tests
         [InlineData("Ctrl+5")]       // bare number is not a key name
         [InlineData("Ctrl+Nope")]
         [InlineData("Ctrl+")]
+        [InlineData("Ctrl+-5")]
+        [InlineData("Ctrl+A+B")]
+        [InlineData("Ctrl+A,B")]
         public void RejectsInvalid(string text) => Assert.False(HotkeyWindow.TryParse(text, out _, out _));
     }
 
@@ -179,6 +238,52 @@ namespace WinSpeed.Tests
                 var rows = u.Query(new DateTime(2026, 3, 1), new DateTime(2026, 3, 5), id => true, Grouping.Day);
                 Assert.Equal(4, rows.Count);
                 Assert.Equal(0, rows[1].Total);
+            }
+            finally { Directory.Delete(dir, true); }
+        }
+
+        [Fact]
+        public void LockedHistoryIsNeverOverwritten()
+        {
+            var dir = TempDir();
+            try
+            {
+                var t = new DateTime(2026, 3, 5, 14, 0, 0);
+                var first = new UsageStore(dir);
+                first.Add(t, "a", 100, 10);
+                first.Save();
+
+                UsageStore u;
+                var file = Path.Combine(dir, "usage.tsv");
+                using (new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.None))
+                {
+                    u = new UsageStore(dir);
+                    u.Add(t, "a", 1, 1);
+                    Assert.False(u.Save());
+                }
+                Assert.Contains("\t100\t10", File.ReadAllText(file));
+
+                Assert.True(u.Save()); // readable again: both parts are kept
+                new UsageStore(dir).Total(t.Date, t.Date.AddDays(1), id => true, out var rx, out var tx);
+                Assert.Equal(101, rx);
+                Assert.Equal(11, tx);
+            }
+            finally { Directory.Delete(dir, true); }
+        }
+
+        [Fact]
+        public void PruneKeepsTheBillingPeriod()
+        {
+            var dir = TempDir();
+            try
+            {
+                var u = new UsageStore(dir);
+                u.Add(DateTime.Today.AddDays(-20), "a", 5, 5);
+                u.Prune(7, DateTime.Today.AddDays(-25));
+                u.Total(DateTime.Today.AddDays(-30), DateTime.Today, id => true, out var rx, out _);
+                Assert.Equal(5, rx);
+                u.Prune(7, DateTime.Today.AddDays(-3));
+                Assert.Null(u.Earliest);
             }
             finally { Directory.Delete(dir, true); }
         }

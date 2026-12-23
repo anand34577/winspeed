@@ -7,6 +7,7 @@ using System.Linq;
 using System.Net;
 using System.Net.Http;
 using System.Net.NetworkInformation;
+using System.Net.Sockets;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
@@ -36,8 +37,8 @@ namespace WinSpeed
         static HttpClient Create()
         {
             {
-                try { ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12 | (SecurityProtocolType)12288; }
-                catch { ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12; }
+                // set, not add: the default for a 4.6.2 app still includes SSL 3 and TLS 1.0
+                ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12;
                 ServicePointManager.DefaultConnectionLimit = Math.Max(ServicePointManager.DefaultConnectionLimit, 32);
                 ServicePointManager.Expect100Continue = false;
                 var h = new HttpClientHandler { AutomaticDecompression = DecompressionMethods.None, UseCookies = false };
@@ -49,6 +50,7 @@ namespace WinSpeed
 
         public static void Open(string url)
         {
+            if (string.IsNullOrEmpty(url) || !url.StartsWith("https://", StringComparison.OrdinalIgnoreCase)) return; // never launch anything but a web page
             try { Process.Start(new ProcessStartInfo(url) { UseShellExecute = true }); } catch { }
         }
     }
@@ -59,8 +61,8 @@ namespace WinSpeed
     {
         readonly Settings s;
         readonly System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer();
-        readonly Queue<double> recent = new Queue<double>();
-        bool busy, disposed;
+        readonly SynchronizationContext ui = SynchronizationContext.Current;
+        bool busy, disposed, seenOnline, lossReported;
         int failures;
 
         public double? LatencyMs { get; private set; }
@@ -70,7 +72,11 @@ namespace WinSpeed
         public DateTime? OfflineSince { get; private set; }
         readonly Queue<bool> lossWindow = new Queue<bool>();
 
-        public event Action<bool> ConnectivityChanged; // true = back online
+        /// <summary>
+        /// (online, notify). notify is false when there is nothing to tell the user: WinSpeed started before the network
+        /// was up (typical at sign-in), so nothing was lost and nothing came back.
+        /// </summary>
+        public event Action<bool, bool> ConnectivityChanged;
         public event Action Updated;
 
         public NetworkHealth(Settings settings)
@@ -81,11 +87,13 @@ namespace WinSpeed
             Apply();
         }
 
-        void OnAvailability(object sender, NetworkAvailabilityEventArgs e)
+        // raised on a worker thread
+        void OnAvailability(object sender, NetworkAvailabilityEventArgs e) => ui?.Post(_ =>
         {
-            // fast path: adapter-level change, verify with a probe soon
-            failures = e.IsAvailable ? 0 : failures;
-        }
+            if (disposed) return;
+            if (s.PingEnabled) { if (e.IsAvailable) failures = 0; } // the next probe decides
+            else { SetOffline(!e.IsAvailable); Updated?.Invoke(); } // no probes: this is all we have to go by
+        }, null);
 
         public void Apply()
         {
@@ -94,6 +102,7 @@ namespace WinSpeed
             if (!s.PingEnabled)
             {
                 LatencyMs = null; JitterMs = 0; LossPercent = 0;
+                lossWindow.Clear(); failures = 0;
                 SetOffline(!NetworkInterface.GetIsNetworkAvailable());
             }
             else _ = Probe();
@@ -106,8 +115,14 @@ namespace WinSpeed
             try
             {
                 double? rtt = await PingOnce(s.PingHost);
-                if (rtt == null && s.PingHost != "8.8.8.8") rtt = await PingOnce("8.8.8.8"); // ICMP to the chosen host may be blocked
-                if (disposed) return;
+                if (rtt == null)
+                {
+                    // the chosen host may ignore pings, and some networks block ICMP altogether
+                    var tcp = ConnectOnce("1.1.1.1");
+                    if (s.PingHost != "8.8.8.8") rtt = await PingOnce("8.8.8.8");
+                    rtt = rtt ?? await tcp;
+                }
+                if (disposed || !s.PingEnabled) return;
 
                 lossWindow.Enqueue(rtt == null);
                 while (lossWindow.Count > 20) lossWindow.Dequeue();
@@ -118,8 +133,6 @@ namespace WinSpeed
                     failures = 0;
                     if (LatencyMs.HasValue) JitterMs = JitterMs * 0.7 + Math.Abs(rtt.Value - LatencyMs.Value) * 0.3;
                     LatencyMs = rtt;
-                    recent.Enqueue(rtt.Value);
-                    while (recent.Count > 30) recent.Dequeue();
                     SetOffline(false);
                 }
                 else
@@ -147,12 +160,36 @@ namespace WinSpeed
             catch { return null; }
         }
 
+        /// <summary>Round trip of a TCP handshake on port 443, for networks that block ping.</summary>
+        static async Task<double?> ConnectOnce(string address)
+        {
+            try
+            {
+                using (var c = new TcpClient())
+                {
+                    var sw = Stopwatch.StartNew();
+                    var connect = c.ConnectAsync(address, 443);
+                    if (await Task.WhenAny(connect, Task.Delay(2000)) != connect)
+                    {
+                        _ = connect.ContinueWith(t => t.Exception, TaskContinuationOptions.OnlyOnFaulted); // observed: closing the socket faults it
+                        return null;
+                    }
+                    await connect;
+                    return sw.Elapsed.TotalMilliseconds;
+                }
+            }
+            catch { return null; }
+        }
+
         void SetOffline(bool offline)
         {
+            if (!offline) seenOnline = true;
             if (offline == Offline) return;
             Offline = offline;
             OfflineSince = offline ? DateTime.Now : (DateTime?)null;
-            ConnectivityChanged?.Invoke(!offline);
+            bool notify = offline ? seenOnline : lossReported;
+            lossReported = offline && seenOnline;
+            ConnectivityChanged?.Invoke(!offline, notify);
         }
 
         public void Dispose()
@@ -177,8 +214,10 @@ namespace WinSpeed
     /// </summary>
     sealed class SpeedTest
     {
-        const string Base = "https://speed.cloudflare.com";
-        public const double PhaseSeconds = 10;
+        readonly string Base;
+        readonly double PhaseSeconds;
+
+        public SpeedTest(string server = "https://speed.cloudflare.com", double phaseSeconds = 10) { Base = server; PhaseSeconds = phaseSeconds; }
 
         /// <summary>phase ("ping" | "download" | "upload"), progress 0..1, current bytes/s or ms.</summary>
         public event Action<string, double, double> Progress;
@@ -191,9 +230,12 @@ namespace WinSpeed
             // server / ip
             try
             {
-                var trace = await http.GetStringAsync(Base + "/cdn-cgi/trace");
-                res.Server = Field(trace, "colo") + (Field(trace, "loc") is string loc && loc.Length > 0 ? " (" + loc + ")" : "");
-                res.Ip = Field(trace, "ip");
+                using (var r = await http.GetAsync(Base + "/cdn-cgi/trace", ct))
+                {
+                    var trace = await r.EnsureSuccessStatusCode().Content.ReadAsStringAsync();
+                    res.Server = Field(trace, "colo") + (Field(trace, "loc") is string loc && loc.Length > 0 ? " (" + loc + ")" : "");
+                    res.Ip = Field(trace, "ip");
+                }
             }
             catch { }
             ct.ThrowIfCancellationRequested();
@@ -207,6 +249,7 @@ namespace WinSpeed
                 using (var r = await http.GetAsync(Base + "/__down?bytes=0", HttpCompletionOption.ResponseHeadersRead, ct))
                 {
                     sw.Stop();
+                    r.EnsureSuccessStatusCode();
                     if (i > 1) samples.Add(sw.Elapsed.TotalMilliseconds); // first requests include TLS setup
                 }
                 Progress?.Invoke("ping", (i + 1) / 12.0, samples.Count > 0 ? samples.Last() : 0);
@@ -223,7 +266,8 @@ namespace WinSpeed
             res.DownBps = await Measure("download", 6, ct, async (counter, token) =>
             {
                 using (var r = await http.GetAsync(Base + "/__down?bytes=25000000", HttpCompletionOption.ResponseHeadersRead, token))
-                using (var st = await r.Content.ReadAsStreamAsync())
+                using (token.Register(r.Dispose)) // a read that is waiting for data ignores the token, so close the connection under it
+                using (var st = await r.EnsureSuccessStatusCode().Content.ReadAsStreamAsync())
                 {
                     var buf = new byte[64 * 1024];
                     int n;
@@ -236,7 +280,7 @@ namespace WinSpeed
             res.UpBps = await Measure("upload", 4, ct, async (counter, token) =>
             {
                 using (var content = new CountingContent(payload, counter))
-                using (var r = await http.PostAsync(Base + "/__up", content, token)) { }
+                using (var r = await http.PostAsync(Base + "/__up", content, token)) r.EnsureSuccessStatusCode();
             });
 
             return res;
@@ -245,6 +289,8 @@ namespace WinSpeed
         async Task<double> Measure(string phase, int streams, CancellationToken outer, Func<long[], CancellationToken, Task> work)
         {
             var counter = new long[1];
+            Exception lastError = null;
+            int completed = 0;
             using (var cts = CancellationTokenSource.CreateLinkedTokenSource(outer))
             {
                 var sw = Stopwatch.StartNew();
@@ -252,13 +298,13 @@ namespace WinSpeed
                 {
                     while (!cts.IsCancellationRequested)
                     {
-                        try { await work(counter, cts.Token); }
+                        try { await work(counter, cts.Token); Interlocked.Increment(ref completed); }
                         catch when (cts.IsCancellationRequested) { break; }
-                        catch { await Task.Delay(200); }
+                        catch (Exception ex) { lastError = ex; await Task.Delay(500); } // refused or throttled: don't hammer the server
                     }
                 })).ToArray();
 
-                const double warmup = 1.5;
+                double warmup = PhaseSeconds * 0.15;
                 long warmBytes = -1;
                 double warmTime = 0, lastT = 0;
                 long lastB = 0;
@@ -275,10 +321,13 @@ namespace WinSpeed
                     lastB = b; lastT = t;
                     Progress?.Invoke(phase, Math.Min(1, t / PhaseSeconds), live);
                 }
-                cts.Cancel();
-                try { await Task.WhenAll(workers); } catch { }
+                // read the result before stopping the streams: winding them down takes time but moves no data
                 double total = sw.Elapsed.TotalSeconds;
                 long bytes = Interlocked.Read(ref counter[0]);
+                cts.Cancel();
+                await Task.WhenAny(Task.WhenAll(workers), Task.Delay(2000)); // a dead connection must not hold up the test
+                // a server that refuses every request still takes in some bytes, which isn't a measurement
+                if (bytes == 0 || (completed == 0 && lastError != null)) throw new HttpRequestException("No data could be transferred during the " + phase + " test.", lastError);
                 if (warmBytes < 0) return bytes / total;
                 return (bytes - warmBytes) / Math.Max(0.1, total - warmTime);
             }
@@ -323,7 +372,7 @@ namespace WinSpeed
             try
             {
                 if (!File.Exists(path)) return;
-                foreach (var line in File.ReadAllLines(path, Encoding.UTF8))
+                foreach (var line in SafeFile.ReadAllLines(path))
                 {
                     var p = line.Split('\t');
                     if (p.Length < 5) continue;
@@ -356,7 +405,7 @@ namespace WinSpeed
         public void Clear()
         {
             Items.Clear();
-            try { File.Delete(path); } catch { }
+            try { File.Delete(path); } catch (Exception ex) { Program.Log(ex); }
         }
     }
 

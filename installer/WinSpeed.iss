@@ -39,7 +39,7 @@ VersionInfoVersion={#AppVersion}
 VersionInfoDescription={#AppName} Setup
 
 [Tasks]
-Name: "startup"; Description: "Start {#AppName} automatically when I sign in to Windows"; GroupDescription: "Options:"
+Name: "startup"; Description: "Start {#AppName} automatically when I sign in to Windows"; GroupDescription: "Options:"; Check: not IsUpgrade
 Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription: "Options:"; Flags: unchecked
 
 [Files]
@@ -56,11 +56,12 @@ Name: "{group}\Uninstall {#AppName}"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; Parameters: "--dashboard"; Tasks: desktopicon
 
 [Registry]
-; same value the app's "Start with Windows" option writes
+; same value the app's "Start with Windows" option writes. First install only: after that the choice is made in the
+; app, and an update must not switch it back
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "{#AppName}"; \
-  ValueData: """{app}\{#AppExe}"" --startup"; Tasks: startup; Flags: uninsdeletevalue
+  ValueData: """{app}\{#AppExe}"" --startup"; Tasks: startup; Check: not IsUpgrade; Flags: uninsdeletevalue
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueName: "{#AppName}"; \
-  Flags: deletevalue uninsdeletevalue; Tasks: not startup
+  Flags: deletevalue uninsdeletevalue; Tasks: not startup; Check: not IsUpgrade
 
 [Run]
 Filename: "{app}\{#AppExe}"; Description: "Launch {#AppName} now"; Flags: nowait postinstall skipifsilent
@@ -75,10 +76,19 @@ Type: files; Name: "{app}\portable"
 [Code]
 // WinSpeed needs .NET Framework 4.6.2 or later, which every supported Windows 10 and 11 already includes.
 // Only the very first Windows 10 builds (1507/1511) without updates lack it.
+var
+  Upgrading: Boolean;
+
+function IsUpgrade(): Boolean;
+begin
+  Result := Upgrading;
+end;
+
 function InitializeSetup(): Boolean;
 var
   ErrorCode: Integer;
 begin
+  Upgrading := RegKeyExists(HKA, 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{6B0E3B8E-2C7A-4D2B-9C55-5E1C0A7F3D21}_is1');
   Result := IsDotNetInstalled(net462, 0);
   if not Result then
   begin
@@ -103,7 +113,8 @@ procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
   DataDir: String;
 begin
-  if CurUninstallStep = usPostUninstall then
+  // a silent uninstall (winget, scripts) can't answer questions, so it keeps the data
+  if (CurUninstallStep = usPostUninstall) and not UninstallSilent then
   begin
     DataDir := ExpandConstant('{userappdata}\{#AppName}');
     if DirExists(DataDir) then

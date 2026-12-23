@@ -4,6 +4,43 @@ All notable changes to WinSpeed are listed here. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+### Improved
+- A cleaner, more modern look in light and dark: switches, rounded buttons and inputs, themed drop-downs and date pickers, roomier tables, and one consistent style on every page.
+- The window has its own title bar that matches the light or dark theme. Dragging, snapping, edge resizing and double-click to maximise work as before.
+- The window opens about four times faster, and the settings pages appear without a noticeable wait.
+- Subtle motion for the page selection, switches, buttons and the speed-test dial. It follows the Windows "Animation effects" setting.
+- Better in small windows and on small screens: the window never opens larger than the screen, the navigation shrinks to icons, and numbers shrink instead of being cut off.
+- Empty tables explain what will appear there, and cut-off text on a tile shows in full when you point at it.
+
+### Fixed
+- Scrolling a settings page with the mouse wheel no longer changes the option under the pointer.
+- The reason a speed test failed stays visible instead of being replaced by the previous result.
+- Usage history and settings are no longer lost if another program (antivirus, backup, sync) has the file locked when WinSpeed starts, or if the PC loses power while saving.
+- Changing something in the tray menu, dragging the meter or using the hotkey while the WinSpeed window is open is no longer undone by the next change on the settings pages.
+- A setting changed just before closing the window or exiting is now saved.
+- WinSpeed no longer reports "Offline" on networks that block ping: it also tries a normal connection before deciding.
+- No more "connection lost" and "restored" notifications at every sign-in while Wi-Fi is still connecting.
+- With connection monitoring off, the online/offline status now keeps following Windows instead of staying at its first value.
+- A speed test no longer hangs when the connection drops, and a busy or refusing server gives an error instead of a wrong result.
+- Keeping history for less than a month no longer makes the monthly data limit forget part of the billing period.
+- Switching on privacy mode also masks a public IP address that was already looked up.
+- "Refresh" on the Connection page no longer drops a moment of traffic from the usage totals.
+- "Today", "Last 7 days" and the other ranges move on at midnight while the window is open.
+- Importing a file that isn't a WinSpeed settings file shows an error instead of resetting everything, and a failed export is reported.
+- An imported or restored theme applies immediately.
+- Clicking a notification always opens what that notification is about.
+- With an auto-hiding taskbar, a maximised window no longer counts as full-screen and hides the meter.
+- A meter position saved on a larger display can no longer leave the meter off-screen.
+- Colours written as `#RRGGBB` in settings.ini are accepted instead of becoming invisible.
+- Updating with the installer keeps your current "Start with Windows" choice, and a silent uninstall no longer waits for an answer.
+
+### Added
+- Up and Down arrow keys move between pages, and the welcome screen can be used with the keyboard.
+- The "Last hour" graph now covers a full hour at every update interval.
+
+### Changed
+- Secure connections use TLS 1.2 only; older protocols are no longer offered.
+
 ## [1.0.5] - 2026-10-29
 
 ### Fixed
