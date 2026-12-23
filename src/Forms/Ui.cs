@@ -14,7 +14,7 @@ namespace WinSpeed
     {
         public static bool Dark { get; private set; }
 
-        public static Color Page, Surface, Surface2, Border, Text, Muted, Accent, AccentHover, AccentText, Nav, NavHover, NavSelected, Input, Danger, Success, Warning;
+        public static Color Page, Surface, Surface2, Border, Text, Muted, Accent, AccentHover, AccentText, Nav, NavHover, NavSelected, Input, InputBorder, Danger, Success, Warning;
 
         static UiTheme() { Resolve(AppTheme.System); }
 
@@ -36,14 +36,14 @@ namespace WinSpeed
                 Page = C(0x16, 0x18, 0x1D); Surface = C(0x20, 0x23, 0x2A); Surface2 = C(0x2A, 0x2E, 0x37); Border = C(0x34, 0x39, 0x44);
                 Text = C(0xEC, 0xEE, 0xF2); Muted = C(0x9A, 0xA3, 0xB2); Accent = C(0x4F, 0x9D, 0xFF); AccentHover = C(0x6B, 0xAE, 0xFF);
                 AccentText = C(0x0B, 0x12, 0x20); Nav = C(0x12, 0x14, 0x18); NavHover = C(0x22, 0x26, 0x2E); NavSelected = C(0x26, 0x2B, 0x35);
-                Input = C(0x1A, 0x1D, 0x23); Danger = C(0xFF, 0x6B, 0x6B); Success = C(0x3D, 0xD6, 0x8C); Warning = C(0xFF, 0xB0, 0x3B);
+                Input = C(0x1A, 0x1D, 0x23); InputBorder = C(0x45, 0x4C, 0x5A); Danger = C(0xFF, 0x6B, 0x6B); Success = C(0x3D, 0xD6, 0x8C); Warning = C(0xFF, 0xB0, 0x3B);
             }
             else
             {
                 Page = C(0xF4, 0xF6, 0xF9); Surface = Color.White; Surface2 = C(0xEE, 0xF1, 0xF5); Border = C(0xE1, 0xE5, 0xEB);
                 Text = C(0x14, 0x1A, 0x24); Muted = C(0x64, 0x6E, 0x7D); Accent = C(0x1F, 0x6F, 0xEB); AccentHover = C(0x18, 0x5E, 0xCC);
                 AccentText = Color.White; Nav = C(0xFA, 0xFB, 0xFC); NavHover = C(0xEE, 0xF1, 0xF5); NavSelected = C(0xE6, 0xEE, 0xFD);
-                Input = Color.White; Danger = C(0xD9, 0x30, 0x25); Success = C(0x12, 0x9E, 0x5B); Warning = C(0xD9, 0x7A, 0x00);
+                Input = Color.White; InputBorder = C(0xC6, 0xCD, 0xD8); Danger = C(0xD9, 0x30, 0x25); Success = C(0x12, 0x9E, 0x5B); Warning = C(0xD9, 0x7A, 0x00);
             }
         }
 
@@ -102,6 +102,7 @@ namespace WinSpeed
             switch (c)
             {
                 case Card card: card.BackColor = Surface; break;
+                case RoundButton _: case Switch _: case Radio _: case DateBox _: case Field _: break; // paint themselves
                 case Button b:
                     b.FlatStyle = FlatStyle.Flat;
                     b.UseVisualStyleBackColor = false;
@@ -120,9 +121,9 @@ namespace WinSpeed
                         b.FlatAppearance.MouseDownBackColor = b.FlatAppearance.MouseOverBackColor;
                     }
                     break;
-                case TextBox t: t.BackColor = Input; t.ForeColor = Text; t.BorderStyle = BorderStyle.FixedSingle; break;
+                case TextBox t: t.BackColor = Input; t.ForeColor = Text; t.BorderStyle = t.Parent is Field || t.Parent is UpDownBase ? BorderStyle.None : BorderStyle.FixedSingle; break;
                 case NumericUpDown n:
-                    n.BackColor = Input; n.ForeColor = Text; n.BorderStyle = BorderStyle.FixedSingle;
+                    n.BackColor = Input; n.ForeColor = Text; n.BorderStyle = n.Parent is Field ? BorderStyle.None : BorderStyle.FixedSingle;
                     foreach (Control part in n.Controls) { if (part.IsHandleCreated) Themed(part, "DarkMode_Explorer"); else part.HandleCreated += (s, e) => Themed(part, "DarkMode_Explorer"); }
                     break;
                 case ComboBox cb:
@@ -185,6 +186,8 @@ namespace WinSpeed
     /// <summary>Segoe Fluent / MDL2 glyph code points.</summary>
     static class Glyph
     {
+        public const string ChevronDown = "\uE70D", Calendar = "\uE787", Mouse = "\uE962", Tag = "\uE8EC", Pin = "\uE707",
+            WinMinimize = "\uE921", WinMaximize = "\uE922", WinRestore = "\uE923", WinClose = "\uE8BB";
         public const string Home = "", Speed = "", Chart = "", Network = "", Ethernet = "",
             Settings = "", Info = "", Brush = "", Download = "", Upload = "", Refresh = "",
             Play = "", Stop = "", Globe = "", Heart = "", Warning = "", Check = "",
@@ -254,6 +257,7 @@ namespace WinSpeed
         public sealed class Entry { public string Text, Glyph; public bool Separator; }
         public readonly List<Entry> Entries = new List<Entry>();
         int selected, hover = -1;
+        readonly Anim marker; // position of the selection highlight, in entries
         public event Action<int> SelectionChanged;
         public string Footer = "";
 
@@ -266,6 +270,18 @@ namespace WinSpeed
             TabStop = true;
             AccessibleRole = AccessibleRole.PageTabList;
             AccessibleName = "Pages";
+            marker = new Anim(this);
+            Disposed += (s, e) => tip.Dispose();
+        }
+
+        readonly ToolTip tip = new ToolTip { InitialDelay = 300 };
+        bool compact;
+
+        /// <summary>Icons only, for narrow windows. Names then appear as tooltips.</summary>
+        public bool Compact
+        {
+            get => compact;
+            set { if (value == compact) return; compact = value; Width = Dpi.S(value ? 60 : 208); Invalidate(); }
         }
 
         public void OnThemeChanged() => Invalidate();
@@ -290,10 +306,10 @@ namespace WinSpeed
         public int Selected
         {
             get => selected;
-            set { if (value == selected) return; selected = value; AccessibleDescription = Entries[value].Text; Invalidate(); SelectionChanged?.Invoke(value); }
+            set { if (value == selected) return; selected = value; AccessibleDescription = Entries[value].Text; marker.Go(value); Invalidate(); SelectionChanged?.Invoke(value); }
         }
 
-        int Top0 => Dpi.S(78);
+        int Top0 => Dpi.S(64);
         int ItemH => Dpi.S(40);
 
         Rectangle ItemRect(int i)
@@ -310,7 +326,7 @@ namespace WinSpeed
             return -1;
         }
 
-        protected override void OnMouseMove(MouseEventArgs e) { int h = HitTest(e.Location); if (h != hover) { hover = h; Invalidate(); } base.OnMouseMove(e); }
+        protected override void OnMouseMove(MouseEventArgs e) { int h = HitTest(e.Location); if (h != hover) { hover = h; tip.SetToolTip(this, compact && h >= 0 ? Entries[h].Text : ""); Invalidate(); } base.OnMouseMove(e); }
         protected override void OnMouseLeave(EventArgs e) { hover = -1; Invalidate(); base.OnMouseLeave(e); }
         protected override void OnMouseClick(MouseEventArgs e) { int h = HitTest(e.Location); Focus(); if (h >= 0) Selected = h; base.OnMouseClick(e); }
 
@@ -323,12 +339,25 @@ namespace WinSpeed
 
             // brand
             using (var icon = TrayIcons.LoadAppIcon(new Size(Dpi.S(32), Dpi.S(32))))
-                g.DrawIcon(icon, new Rectangle(Dpi.S(20), Dpi.S(22), Dpi.S(30), Dpi.S(30)));
+                g.DrawIcon(icon, new Rectangle(Dpi.S(compact ? 15 : 20), Dpi.S(8), Dpi.S(30), Dpi.S(30)));
+            if (!compact)
             using (var f = new Font(Font.FontFamily, 13f, FontStyle.Bold))
             using (var b = new SolidBrush(UiTheme.Text))
-                g.DrawString("WinSpeed", f, b, Dpi.S(58), Dpi.S(21));
+                g.DrawString("WinSpeed", f, b, Dpi.S(58), Dpi.S(7));
+            if (!compact)
             using (var b = new SolidBrush(UiTheme.Muted))
-                g.DrawString("Internet speed meter", Font, b, Dpi.S(60), Dpi.S(44));
+                g.DrawString("Internet speed meter", Font, b, Dpi.S(60), Dpi.S(30));
+
+            if (Entries.Count > 0)
+            {
+                // the highlight slides between entries
+                int a = (int)Math.Floor(marker.Value), z = Math.Min(Entries.Count - 1, a + 1);
+                Rectangle ra = ItemRect(a), rz = ItemRect(z);
+                var hl = new RectangleF(ra.X, (float)(ra.Y + (rz.Y - ra.Y) * (marker.Value - a)), ra.Width, ItemH - Dpi.S(4));
+                using (var path = UiTheme.Rounded(hl, Dpi.S(6))) using (var b = new SolidBrush(UiTheme.NavSelected)) g.FillPath(b, path);
+                using (var path = UiTheme.Rounded(new RectangleF(hl.X, hl.Y + hl.Height * 0.25f, Dpi.S(3), hl.Height * 0.5f), Dpi.S(2)))
+                using (var b = new SolidBrush(UiTheme.Accent)) g.FillPath(b, path);
+            }
 
             using (var iconFont = UiTheme.IconFont(11.5f))
             using (var sfV = new StringFormat { LineAlignment = StringAlignment.Center })
@@ -343,26 +372,23 @@ namespace WinSpeed
                         continue;
                     }
                     bool sel = i == selected;
-                    if (sel || i == hover)
+                    if (!sel && i == hover)
                         using (var path = UiTheme.Rounded(r, Dpi.S(6)))
-                        using (var b = new SolidBrush(sel ? UiTheme.NavSelected : UiTheme.NavHover))
-                            g.FillPath(b, path);
-                    if (sel)
-                        using (var path = UiTheme.Rounded(new RectangleF(r.Left, r.Top + r.Height * 0.25f, Dpi.S(3), r.Height * 0.5f), Dpi.S(2)))
-                        using (var b = new SolidBrush(UiTheme.Accent))
+                        using (var b = new SolidBrush(UiTheme.NavHover))
                             g.FillPath(b, path);
                     if (sel && Focused && ShowFocusCues)
                         using (var path = UiTheme.Rounded(r, Dpi.S(6)))
                         using (var pen = new Pen(UiTheme.Accent)) g.DrawPath(pen, path);
                     using (var b = new SolidBrush(sel ? UiTheme.Accent : UiTheme.Muted))
                         g.DrawString(en.Glyph, iconFont, b, new RectangleF(r.Left + Dpi.S(12), r.Top, Dpi.S(26), r.Height), sfV);
+                    if (compact) continue;
                     using (var f = new Font(Font, sel ? FontStyle.Bold : FontStyle.Regular))
                     using (var b = new SolidBrush(UiTheme.Text))
                         g.DrawString(en.Text, f, b, new RectangleF(r.Left + Dpi.S(44), r.Top, r.Width - Dpi.S(44), r.Height), sfV);
                 }
             }
 
-            if (Footer.Length > 0)
+            if (Footer.Length > 0 && !compact)
                 using (var b = new SolidBrush(UiTheme.Muted))
                     g.DrawString(Footer, Font, b, Dpi.S(20), Height - Dpi.S(30));
             using (var pen = new Pen(UiTheme.Border)) g.DrawLine(pen, Width - 1, 0, Width - 1, Height);
@@ -439,7 +465,11 @@ namespace WinSpeed
             HideSelection = false;
             OwnerDraw = true;
             BorderStyle = BorderStyle.None;
+            SmallImageList = new ImageList { ImageSize = new Size(1, Dpi.S(26)) }; // the only way to set the row height
         }
+
+        /// <summary>Shown while the list has no rows.</summary>
+        public string EmptyText = "";
 
         protected override void OnDrawColumnHeader(DrawListViewColumnHeaderEventArgs e)
         {
@@ -473,14 +503,19 @@ namespace WinSpeed
             if (top < 0 || top >= ClientSize.Height) return;
             using (var g = Graphics.FromHwnd(Handle))
             using (var b = new SolidBrush(UiTheme.Surface))
+            {
                 g.FillRectangle(b, 0, top, ClientSize.Width, ClientSize.Height - top);
+                if (Items.Count == 0 && EmptyText.Length > 0)
+                    TextRenderer.DrawText(g, EmptyText, Font, new Rectangle(0, top, ClientSize.Width, ClientSize.Height - top), UiTheme.Muted,
+                        TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.WordBreak);
+            }
         }
 
         protected override void OnDrawSubItem(DrawListViewSubItemEventArgs e)
         {
             var g = e.Graphics;
             bool sel = e.Item.Selected;
-            var bg = sel ? UiTheme.NavSelected : (e.ItemIndex % 2 == 1 ? Blend(UiTheme.Surface, UiTheme.Surface2, 0.45) : UiTheme.Surface);
+            var bg = sel ? UiTheme.NavSelected : (e.ItemIndex % 2 == 1 ? Draw.Blend(UiTheme.Surface, UiTheme.Surface2, 0.45) : UiTheme.Surface);
             using (var b = new SolidBrush(bg)) g.FillRectangle(b, e.Bounds);
             var col = e.Header;
             var flags = TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix |
@@ -490,12 +525,24 @@ namespace WinSpeed
             TextRenderer.DrawText(g, e.SubItem.Text, Font, r, fore, flags);
         }
 
-        static Color Blend(Color a, Color b, double t) =>
-            Color.FromArgb((int)(a.R + (b.R - a.R) * t), (int)(a.G + (b.G - a.G) * t), (int)(a.B + (b.B - a.B) * t));
     }
 
     static class Ui
     {
+        /// <summary>
+        /// Runs a change that touches many controls and lays everything out once at the end.
+        /// Nested auto-sized containers otherwise redo their whole layout for each single control.
+        /// </summary>
+        public static void Batch(Control root, Action change)
+        {
+            var all = new System.Collections.Generic.List<Control>();
+            void Collect(Control c) { all.Add(c); foreach (Control k in c.Controls) Collect(k); }
+            Collect(root);
+            foreach (var c in all) c.SuspendLayout();
+            try { change(); }
+            finally { for (int i = all.Count - 1; i >= 0; i--) all[i].ResumeLayout(true); } // inner ones first
+        }
+
         /// <summary>Privacy mode: hides the digits of an IP / MAC address but keeps its shape.</summary>
         public static string Mask(string address, bool enabled) =>
             enabled && !string.IsNullOrEmpty(address) ? System.Text.RegularExpressions.Regex.Replace(address, "[0-9A-Fa-f]", "•") : address;
@@ -510,7 +557,7 @@ namespace WinSpeed
 
         public static Button Button(string text, EventHandler click, bool primary = false, string glyph = null)
         {
-            var b = new Button
+            var b = new RoundButton
             {
                 Text = glyph == null ? text : text, AutoSize = true, Tag = primary ? "primary" : null,
                 Padding = new Padding(Dpi.S(10), Dpi.S(3), Dpi.S(10), Dpi.S(3)), Margin = new Padding(0, 0, Dpi.S(8), Dpi.S(4)),

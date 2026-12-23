@@ -4,7 +4,17 @@ All notable changes to WinSpeed are listed here. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+### Improved
+- A cleaner, more modern look in light and dark: switches, rounded buttons and inputs, themed drop-downs and date pickers, roomier tables, and one consistent style on every page.
+- The window has its own title bar that matches the light or dark theme. Dragging, snapping, edge resizing and double-click to maximise work as before.
+- The window opens about four times faster, and the settings pages appear without a noticeable wait.
+- Subtle motion for the page selection, switches, buttons and the speed-test dial. It follows the Windows "Animation effects" setting.
+- Better in small windows and on small screens: the window never opens larger than the screen, the navigation shrinks to icons, and numbers shrink instead of being cut off.
+- Empty tables explain what will appear there, and cut-off text on a tile shows in full when you point at it.
+
 ### Fixed
+- Scrolling a settings page with the mouse wheel no longer changes the option under the pointer.
+- The reason a speed test failed stays visible instead of being replaced by the previous result.
 - Usage history and settings are no longer lost if another program (antivirus, backup, sync) has the file locked when WinSpeed starts, or if the PC loses power while saving.
 - Changing something in the tray menu, dragging the meter or using the hotkey while the WinSpeed window is open is no longer undone by the next change on the settings pages.
 - A setting changed just before closing the window or exiting is now saved.

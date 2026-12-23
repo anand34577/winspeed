@@ -57,6 +57,7 @@ namespace WinSpeed
         {
             var g = e.Graphics;
             g.Clear(Palette.Surface);
+            g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
             if (History == null || Formatter == null) return;
             g.SmoothingMode = SmoothingMode.AntiAlias;
 
@@ -98,7 +99,6 @@ namespace WinSpeed
                     float x = plot.Left + plot.Width * i / 4f;
                     int secsAgo = WindowSeconds - WindowSeconds * i / 4;
                     string lbl = secsAgo == 0 ? "now" : secsAgo >= 120 ? $"-{secsAgo / 60}m" : $"-{secsAgo}s";
-                    g.DrawLine(gridPen, x, plot.Top, x, plot.Bottom);
                     g.DrawString(lbl, Font, axisBrush, new RectangleF(x - 40, plot.Bottom + Dpi.S(4), 80, 20), sfC);
                 }
             }
@@ -174,7 +174,7 @@ namespace WinSpeed
                 line.CopyTo(poly, 0);
                 poly[line.Length] = new PointF(line[line.Length - 1].X, plot.Bottom);
                 poly[line.Length + 1] = new PointF(line[0].X, plot.Bottom);
-                using (var b = new SolidBrush(Color.FromArgb(46, color))) g.FillPolygon(b, poly);
+                using (var b = new LinearGradientBrush(new Rectangle(plot.X, plot.Y - 1, plot.Width, plot.Height + 2), Color.FromArgb(90, color), Color.FromArgb(8, color), 90f)) g.FillPolygon(b, poly);
             }
             using (var pen = new Pen(color, Dpi.Scale * 1.6f) { LineJoin = LineJoin.Round }) g.DrawLines(pen, line);
         }
@@ -246,6 +246,7 @@ namespace WinSpeed
         {
             var g = e.Graphics;
             g.Clear(Palette.Surface);
+            g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
             var plot = Plot;
             using (var axisBrush = new SolidBrush(Palette.Axis))
             {

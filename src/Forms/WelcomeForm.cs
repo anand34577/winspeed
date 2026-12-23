@@ -6,7 +6,7 @@ using System.Windows.Forms;
 namespace WinSpeed
 {
     /// <summary>First-run setup: pick units, position and startup in one screen.</summary>
-    sealed class WelcomeForm : Form
+    sealed class WelcomeForm : ChromeForm
     {
         sealed class Opt
         {
@@ -20,6 +20,9 @@ namespace WinSpeed
         {
             public string Title, Sub, Preview;
             public bool Selected;
+            bool hot;
+            protected override void OnMouseEnter(EventArgs e) { hot = true; Invalidate(); base.OnMouseEnter(e); }
+            protected override void OnMouseLeave(EventArgs e) { hot = false; Invalidate(); base.OnMouseLeave(e); }
             public event EventHandler Picked;
             public Choice(string title, string sub, string preview)
             {
@@ -44,7 +47,7 @@ namespace WinSpeed
                 g.SmoothingMode = SmoothingMode.AntiAlias;
                 using (var p = UiTheme.Rounded(new RectangleF(1, 1, Width - 3, Height - 3), Dpi.S(8)))
                 using (var b = new SolidBrush(Selected ? UiTheme.NavSelected : UiTheme.Surface))
-                using (var pen = new Pen(Selected ? UiTheme.Accent : UiTheme.Border, Selected ? 2 : 1))
+                using (var pen = new Pen(Selected ? UiTheme.Accent : hot ? UiTheme.Muted : UiTheme.Border, Selected ? 2 : 1))
                 { g.FillPath(b, p); g.DrawPath(pen, p); }
                 if (Focused && ShowFocusCues) ControlPaint.DrawFocusRectangle(g, Rectangle.Inflate(ClientRectangle, -Dpi.S(5), -Dpi.S(5)), UiTheme.Text, UiTheme.Surface);
                 using (var f = new Font(Font, FontStyle.Bold)) using (var b = new SolidBrush(UiTheme.Text)) g.DrawString(Title, f, b, Dpi.S(12), Dpi.S(10));
@@ -65,10 +68,10 @@ namespace WinSpeed
             FormBorderStyle = FormBorderStyle.FixedDialog;
             MaximizeBox = MinimizeBox = false;
             StartPosition = FormStartPosition.CenterScreen;
-            ClientSize = new Size(Dpi.S(700), Dpi.S(560));
+            ClientSize = new Size(Dpi.S(700), Dpi.S(560) - MissingCaption);
             ShowInTaskbar = true;
 
-            var flow = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown, WrapContents = false, Padding = new Padding(Dpi.S(32), Dpi.S(26), Dpi.S(32), 0) };
+            var flow = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown, WrapContents = false, Padding = new Padding(Dpi.S(32), Dpi.S(10), Dpi.S(32), 0) };
             var head = new FlowLayoutPanel { AutoSize = true, WrapContents = false };
             var logo = new PictureBox { Size = new Size(Dpi.S(48), Dpi.S(48)), SizeMode = PictureBoxSizeMode.Zoom, Margin = new Padding(0, 0, Dpi.S(12), 0) };
             using (var ic = TrayIcons.LoadAppIcon(new Size(256, 256))) logo.Image = ic.ToBitmap();
@@ -105,7 +108,7 @@ namespace WinSpeed
                 new Opt("Left of the taskbar", "On the taskbar, far left", "↓↑  ▭▭▭", () => Placement = Placement.TaskbarLeft, false),
                 new Opt("Floating window", "A small widget you can put anywhere", "⧉  ↓↑", () => Placement = Placement.Floating, false));
 
-            var chk = new CheckBox { Text = "Start WinSpeed automatically when I sign in to Windows", Checked = true, AutoSize = true, Margin = new Padding(0, Dpi.S(20), 0, 0) };
+            var chk = new Switch("Start WinSpeed automatically when I sign in to Windows") { Checked = true, Margin = new Padding(0, Dpi.S(20), 0, 0) };
             chk.CheckedChanged += (s, e) => Startup = chk.Checked;
             flow.Controls.Add(chk);
 
@@ -122,7 +125,5 @@ namespace WinSpeed
             Controls.Add(bottom);
             UiTheme.Apply(this);
         }
-
-        protected override void OnHandleCreated(EventArgs e) { base.OnHandleCreated(e); UiTheme.TitleBar(this); }
     }
 }
