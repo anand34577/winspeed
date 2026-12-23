@@ -4,6 +4,8 @@ All notable changes to WinSpeed are listed here. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-23
+
 ### Improved
 - A cleaner, more modern look in light and dark: switches, rounded buttons and inputs, themed drop-downs and date pickers, roomier tables, and one consistent style on every page.
 - The window has its own title bar that matches the light or dark theme. Dragging, snapping, edge resizing and double-click to maximise work as before.
@@ -105,7 +107,8 @@ First public release.
 - Command-line switches for every page plus `--run-speedtest` for scheduled tests.
 - Per-user installer (no admin rights) and portable zip.
 
-[Unreleased]: https://github.com/anand34577/winspeed/compare/v1.0.5...HEAD
+[Unreleased]: https://github.com/anand34577/winspeed/compare/v1.1.0...HEAD
+[1.1.0]: https://github.com/anand34577/winspeed/compare/v1.0.5...v1.1.0
 [1.0.5]: https://github.com/anand34577/winspeed/compare/v1.0.4...v1.0.5
 [1.0.4]: https://github.com/anand34577/winspeed/compare/v1.0.3...v1.0.4
 [1.0.3]: https://github.com/anand34577/winspeed/compare/v1.0.2...v1.0.3
