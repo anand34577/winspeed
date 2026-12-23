@@ -3,7 +3,7 @@
 
 #define AppName "WinSpeed"
 #ifndef AppVersion
-  #define AppVersion "1.0.5"
+  #define AppVersion "1.1.0"
 #endif
 #define AppExe "WinSpeed.exe"
 #define AppPublisher "Anand"
