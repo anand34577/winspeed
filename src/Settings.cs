@@ -107,7 +107,7 @@ namespace WinSpeed
         public static bool IsPortable =>
             File.Exists(Path.Combine(ExeDir, "portable")) || File.Exists(Path.Combine(ExeDir, "portable.txt"));
 
-        static string dataDir;
+        internal static string dataDir; // tests point this at a temp folder
         public static string DataDir
         {
             get
@@ -143,27 +143,62 @@ namespace WinSpeed
 
         public static Settings Load(string path)
         {
-            var s = new Settings();
-            try
+            try { return Read(path, out _); }
+            catch (Exception ex)
             {
-                if (!File.Exists(path)) return s;
-                var props = new Dictionary<string, PropertyInfo>(StringComparer.OrdinalIgnoreCase);
-                foreach (var p in Props()) props[p.Name] = p;
-                foreach (var raw in File.ReadAllLines(path, Encoding.UTF8))
-                {
-                    var line = raw.Trim();
-                    if (line.Length == 0 || line[0] == '#' || line[0] == ';' || line[0] == '[') continue;
-                    int eq = line.IndexOf('=');
-                    if (eq <= 0) continue;
-                    var key = line.Substring(0, eq).Trim();
-                    var val = line.Substring(eq + 1).Trim();
-                    if (!props.TryGetValue(key, out var prop)) continue;
-                    try { prop.SetValue(s, Parse(prop.PropertyType, val)); } catch { /* ignore bad value, keep default */ }
-                }
+                // the file exists but can't be read right now: run on defaults, and keep the original when we save over it
+                Program.Log(ex);
+                return new Settings { FirstRun = false, unreadable = path };
             }
-            catch { }
+        }
+
+        string unreadable;
+
+        /// <summary>Loads a file the user picked. Throws a readable message if it isn't a WinSpeed settings file.</summary>
+        public static Settings Import(string path)
+        {
+            var s = Read(path, out int known);
+            if (known == 0) throw new InvalidDataException("This file doesn't contain any WinSpeed settings.");
+            return s;
+        }
+
+        static Settings Read(string path, out int known)
+        {
+            known = 0;
+            var s = new Settings();
+            if (!File.Exists(path)) return s;
+            var props = new Dictionary<string, PropertyInfo>(StringComparer.OrdinalIgnoreCase);
+            foreach (var p in Props()) props[p.Name] = p;
+            foreach (var raw in SafeFile.ReadAllLines(path))
+            {
+                var line = raw.Trim();
+                if (line.Length == 0 || line[0] == '#' || line[0] == ';' || line[0] == '[') continue;
+                int eq = line.IndexOf('=');
+                if (eq <= 0) continue;
+                var key = line.Substring(0, eq).Trim();
+                var val = line.Substring(eq + 1).Trim();
+                if (!props.TryGetValue(key, out var prop)) continue;
+                known++;
+                try { prop.SetValue(s, Parse(prop.PropertyType, val)); } catch { /* ignore bad value, keep default */ }
+            }
             s.Sanitize();
             return s;
+        }
+
+        public bool SameAs(Settings other)
+        {
+            foreach (var p in Props()) if (!Equals(p.GetValue(this), p.GetValue(other))) return false;
+            return true;
+        }
+
+        /// <summary>Copies only what differs between the two snapshots, so an edit never undoes a change made elsewhere meanwhile.</summary>
+        public void Merge(Settings before, Settings after)
+        {
+            foreach (var p in Props())
+            {
+                var v = p.GetValue(after);
+                if (!Equals(v, p.GetValue(before))) p.SetValue(this, v);
+            }
         }
 
         public void Sanitize()
@@ -203,17 +238,19 @@ namespace WinSpeed
 
         public void Save(string filePath)
         {
-            try
-            {
-                var sb = new StringBuilder();
-                sb.AppendLine("# WinSpeed settings - edited by the app; safe to delete to reset.");
-                foreach (var p in Props()) sb.Append(p.Name).Append('=').AppendLine(Format(p.GetValue(this)));
-                var tmp = filePath + ".tmp";
-                File.WriteAllText(tmp, sb.ToString(), Encoding.UTF8);
-                if (File.Exists(filePath)) File.Replace(tmp, filePath, null);
-                else File.Move(tmp, filePath);
-            }
+            try { Export(filePath); }
             catch (Exception ex) { Program.Log(ex); }
+        }
+
+        /// <summary>Like <see cref="Save(string)"/>, but throws if the file can't be written.</summary>
+        public void Export(string filePath)
+        {
+            var sb = new StringBuilder();
+            sb.AppendLine("# WinSpeed settings - edited by the app; safe to delete to reset.");
+            foreach (var p in Props()) sb.Append(p.Name).Append('=').AppendLine(Format(p.GetValue(this)));
+            bool keepOld = unreadable == filePath;
+            SafeFile.Write(filePath, sb.ToString(), Encoding.UTF8, keepOld ? filePath + ".bak" : null);
+            if (keepOld) unreadable = null;
         }
 
         static string Format(object v)
@@ -236,7 +273,12 @@ namespace WinSpeed
             if (t == typeof(float)) return float.Parse(v, CultureInfo.InvariantCulture);
             if (t == typeof(double)) return double.Parse(v, CultureInfo.InvariantCulture);
             if (t == typeof(bool)) return v == "1" || v.Equals("true", StringComparison.OrdinalIgnoreCase);
-            if (t == typeof(Color)) return Color.FromArgb(int.Parse(v.TrimStart('#'), NumberStyles.HexNumber, CultureInfo.InvariantCulture));
+            if (t == typeof(Color))
+            {
+                var hex = v.TrimStart('#');
+                if (hex.Length == 6) hex = "FF" + hex; // #RRGGBB would otherwise be fully transparent
+                return Color.FromArgb(int.Parse(hex, NumberStyles.HexNumber, CultureInfo.InvariantCulture));
+            }
             if (t.IsEnum) return Enum.Parse(t, v, true);
             throw new NotSupportedException(t.Name);
         }

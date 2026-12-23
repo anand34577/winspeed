@@ -21,6 +21,7 @@ namespace WinSpeed
         readonly Dictionary<AppPage, Control> pages = new Dictionary<AppPage, Control>();
         readonly List<AppPage?> entryPages = new List<AppPage?>();
         AppPage current = AppPage.Overview;
+        readonly SettingsPages settingsPages;
         int sampleCount;
 
         public MainWindow(TrayApp app)
@@ -54,9 +55,9 @@ namespace WinSpeed
             pages[AppPage.SpeedTest] = BuildSpeedTest();
             pages[AppPage.Usage] = BuildUsage();
             pages[AppPage.Connection] = BuildConnection();
-            var sp = new SettingsPages(app);
-            pages[AppPage.Meter] = sp.MeterPage;
-            pages[AppPage.Settings] = sp.SettingsPage;
+            settingsPages = new SettingsPages(app);
+            pages[AppPage.Meter] = settingsPages.MeterPage;
+            pages[AppPage.Settings] = settingsPages.SettingsPage;
             pages[AppPage.About] = BuildAbout();
             foreach (var p in pages.Values) { p.Dock = DockStyle.Fill; p.Visible = false; host.Controls.Add(p); }
 
@@ -96,10 +97,17 @@ namespace WinSpeed
             int idx = entryPages.IndexOf(page);
             if (idx >= 0 && nav.Selected != idx) nav.Selected = idx;
             foreach (var kv in pages) kv.Value.Visible = kv.Key == page;
-            if (page == AppPage.Usage) { RefreshIfaceFilter(); RefreshUsage(); }
-            if (page == AppPage.Connection) { RefreshInterfaces(); OnHealth(); }
+            if (page == AppPage.Usage) { RefreshIfaceFilter(); if (!RollOverRange()) RefreshUsage(); }
+            if (page == AppPage.Connection) { RefreshInterfaces(); ShowPublicInfo(); OnHealth(); }
             if (page == AppPage.SpeedTest) RefreshSpeedHistory();
+            if (page == AppPage.Meter || page == AppPage.Settings) settingsPages.Reload(); // adapters may have come or gone
             if (page == AppPage.Overview) UpdateOverview();
+        }
+
+        protected override void OnFormClosing(FormClosingEventArgs e)
+        {
+            base.OnFormClosing(e);
+            if (!e.Cancel) settingsPages.Dispose();
         }
 
         protected override void OnFormClosed(FormClosedEventArgs e)
@@ -116,7 +124,7 @@ namespace WinSpeed
             if (!Visible || WindowState == FormWindowState.Minimized) return;
             sampleCount++;
             if (current == AppPage.Overview) UpdateOverview();
-            else if (current == AppPage.Usage && sampleCount % 5 == 0 && dtTo.Value.Date >= DateTime.Today) RefreshUsage();
+            else if (current == AppPage.Usage && sampleCount % 5 == 0 && !RollOverRange() && dtTo.Value.Date >= DateTime.Today) RefreshUsage();
         }
 
         static Control Page(string title, string subtitle, Control body)
@@ -585,10 +593,20 @@ namespace WinSpeed
             suppressRange = false;
         }
 
+        DateTime rangeDay;
+
+        /// <summary>"Today", "Last 7 days" and the like move on at midnight, also while the window stays open.</summary>
+        bool RollOverRange()
+        {
+            if (rangeDay == DateTime.Today || cbRange.SelectedIndex == Ranges.Length - 1) return false;
+            ApplyRange();
+            return true;
+        }
+
         void ApplyRange()
         {
             if (suppressRange) return;
-            var today = DateTime.Today;
+            var today = rangeDay = DateTime.Today;
             DateTime from = today, to = today;
             Grouping g = Grouping.Day;
             switch (cbRange.SelectedIndex)
@@ -730,12 +748,13 @@ namespace WinSpeed
             reveal.LinkClicked += async (s, e) =>
             {
                 reveal.Text = "Looking up…";
-                var info = await PublicInfoService.FetchAsync();
+                reveal.Enabled = false;
+                publicInfo = await PublicInfoService.FetchAsync();
+                if (IsDisposed) return;
+                reveal.Enabled = true;
                 reveal.Text = "Refresh";
                 reveal.Location = new Point(cIp.Width - reveal.Width - Dpi.S(16), Dpi.S(19));
-                cIp.Set(info.Ip.Length > 0 ? M(info.Ip) : "Unavailable", info.Colo.Length > 0 ? "Cloudflare edge " + info.Colo : "");
-                cIsp.Set(info.Isp.Length > 0 ? info.Isp : "—", "");
-                cLoc.Set(string.Join(", ", new[] { info.City, info.Country }.Where(x => x.Length > 0)) is string loc && loc.Length > 0 ? loc : "—", "approximate, from IP address");
+                ShowPublicInfo();
             };
             cIp.Controls.Add(reveal);
             cIp.Resize += (s, e) => reveal.Location = new Point(cIp.Width - reveal.Width - Dpi.S(16), Dpi.S(19));
@@ -747,7 +766,7 @@ namespace WinSpeed
                                               ("MAC address", 130), ("IPv4", 120), ("IPv6", 200), ("Gateway", 110), ("DNS", 160), ("Received", 90), ("Sent", 90) })
                 lvIf.Columns.Add(name, Dpi.S(w));
             var hdr = new FlowLayoutPanel { AutoSize = true, WrapContents = false };
-            hdr.Controls.Add(Ui.Button("Refresh", (s, e) => { app.Monitor.Invalidate(); app.Monitor.Next(); RefreshInterfaces(); }));
+            hdr.Controls.Add(Ui.Button("Refresh", (s, e) => { app.Monitor.RefreshNow(); RefreshInterfaces(); }));
             hdr.Controls.Add(Ui.Button("Copy details", (s, e) => CopyInterfaces()));
             hdr.Controls.Add(Ui.Button("Choose counted adapters", (s, e) => ShowPage(AppPage.Settings)));
             var card = CardWith("Network adapters", lvIf, hdr);
@@ -755,6 +774,19 @@ namespace WinSpeed
             grid.Controls.Add(tiles, 0, 0);
             grid.Controls.Add(card, 0, 1);
             return Page("Connection", "Internet status, public IP and every network adapter on this PC", grid);
+        }
+
+        PublicInfo publicInfo;
+
+        /// <summary>Also called when the page opens, so switching on privacy mode masks an address that was already looked up.</summary>
+        void ShowPublicInfo()
+        {
+            var info = publicInfo;
+            if (info == null) return;
+            cIp.Set(info.Ip.Length > 0 ? M(info.Ip) : "Unavailable", info.Colo.Length > 0 ? "Cloudflare edge " + info.Colo : "");
+            cIsp.Set(info.Isp.Length > 0 ? info.Isp : "—", "");
+            var loc = string.Join(", ", new[] { info.City, info.Country }.Where(x => x.Length > 0));
+            cLoc.Set(loc.Length > 0 ? loc : "—", "approximate, from IP address");
         }
 
         void OnHealth()

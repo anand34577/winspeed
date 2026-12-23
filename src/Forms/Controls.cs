@@ -75,6 +75,8 @@ namespace WinSpeed
                 if (ShowUpload) max = Math.Max(max, p.Tx);
             }
 
+            pts = Thin(pts, t0, WindowSeconds, plot.Width);
+
             double div = Formatter.ScaleFor(Math.Max(max, 1), out string unit);
             double top_ = NiceScale.Ceil(Math.Max(max / div, 1e-9) * 1.08);
             if (max <= 0) top_ = 1;
@@ -143,6 +145,24 @@ namespace WinSpeed
             }
         }
 
+        /// <summary>Keeps the highest value per pixel when there are more samples than pixels, so peaks stay visible and drawing stays cheap.</summary>
+        internal static List<SpeedHistory.Point> Thin(List<SpeedHistory.Point> pts, DateTime from, double seconds, int pixels)
+        {
+            if (pts.Count <= pixels * 2) return pts;
+            var res = new List<SpeedHistory.Point>(pixels + 1);
+            int last = -1;
+            foreach (var p in pts)
+            {
+                int px = (int)((p.T - from).TotalSeconds / seconds * pixels);
+                if (px != last) { res.Add(p); last = px; continue; }
+                var top = res[res.Count - 1];
+                top.Rx = Math.Max(top.Rx, p.Rx);
+                top.Tx = Math.Max(top.Tx, p.Tx);
+                res[res.Count - 1] = top;
+            }
+            return res;
+        }
+
         static void DrawSeries(Graphics g, List<SpeedHistory.Point> pts, bool rx, Func<DateTime, float> X, Func<double, float> Y,
             Rectangle plot, Color color, bool fill)
         {
@@ -174,7 +194,7 @@ namespace WinSpeed
             BackColor = Palette.Surface;
         }
 
-        public void SetData(List<UsageRow> data, Grouping g) { rows = data; grouping = g; hover = -1; Invalidate(); }
+        public void SetData(List<UsageRow> data, Grouping g) { rows = data; grouping = g; if (hover >= data.Count) hover = -1; Invalidate(); }
 
         Rectangle Plot => new Rectangle(Dpi.S(70), Dpi.S(26), Math.Max(10, Width - Dpi.S(82)), Math.Max(10, Height - Dpi.S(52)));
 

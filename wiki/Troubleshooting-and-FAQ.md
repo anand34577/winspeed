@@ -29,7 +29,7 @@ WinSpeed only sees this PC, and only while it's running. Phones, TVs and other d
 
 ## It says I'm offline but the internet works
 
-Some networks block ping. Set **Ping host** to your router's address (often `192.168.1.1` or `192.168.0.1`) or another host that answers, or turn off connection monitoring.
+WinSpeed first pings, then tries a normal connection to `1.1.1.1`, so this only happens on networks that block both. Set **Ping host** to your router's address (often `192.168.1.1` or `192.168.0.1`) or another host that answers, or turn off connection monitoring.
 
 ## The hotkey doesn't work
 

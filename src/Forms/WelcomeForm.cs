@@ -28,7 +28,14 @@ namespace WinSpeed
                 Size = new Size(Dpi.S(200), Dpi.S(96));
                 Cursor = Cursors.Hand;
                 Margin = new Padding(0, 0, Dpi.S(12), Dpi.S(12));
+                TabStop = true;
+                AccessibleRole = AccessibleRole.RadioButton;
+                AccessibleName = title;
+                AccessibleDescription = sub;
             }
+            protected override void OnKeyDown(KeyEventArgs e) { if (e.KeyCode == Keys.Space) { e.Handled = true; OnClick(EventArgs.Empty); } base.OnKeyDown(e); }
+            protected override void OnGotFocus(EventArgs e) { Invalidate(); base.OnGotFocus(e); }
+            protected override void OnLostFocus(EventArgs e) { Invalidate(); base.OnLostFocus(e); }
             protected override void OnClick(EventArgs e) { Picked?.Invoke(this, e); base.OnClick(e); }
             protected override void OnPaint(PaintEventArgs e)
             {
@@ -39,6 +46,7 @@ namespace WinSpeed
                 using (var b = new SolidBrush(Selected ? UiTheme.NavSelected : UiTheme.Surface))
                 using (var pen = new Pen(Selected ? UiTheme.Accent : UiTheme.Border, Selected ? 2 : 1))
                 { g.FillPath(b, p); g.DrawPath(pen, p); }
+                if (Focused && ShowFocusCues) ControlPaint.DrawFocusRectangle(g, Rectangle.Inflate(ClientRectangle, -Dpi.S(5), -Dpi.S(5)), UiTheme.Text, UiTheme.Surface);
                 using (var f = new Font(Font, FontStyle.Bold)) using (var b = new SolidBrush(UiTheme.Text)) g.DrawString(Title, f, b, Dpi.S(12), Dpi.S(10));
                 using (var b = new SolidBrush(UiTheme.Muted)) g.DrawString(Sub, Font, b, new RectangleF(Dpi.S(12), Dpi.S(30), Width - Dpi.S(24), Dpi.S(36)));
                 using (var f = new Font("Segoe UI", 11f, FontStyle.Bold)) using (var b = new SolidBrush(UiTheme.Accent)) g.DrawString(Preview, f, b, Dpi.S(12), Height - Dpi.S(30));

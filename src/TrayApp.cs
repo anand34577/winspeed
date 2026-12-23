@@ -20,7 +20,7 @@ namespace WinSpeed
         public readonly SpeedFormatter Fmt;
         public readonly NetMonitor Monitor;
         public readonly UsageStore Usage;
-        public readonly SpeedHistory History = new SpeedHistory(3600);
+        public readonly SpeedHistory History = new SpeedHistory(4 * 3600); // an hour at the fastest update rate
 
         readonly SpeedOverlay overlay;
         readonly NotifyIcon tray;
@@ -40,7 +40,8 @@ namespace WinSpeed
         public event Action<string, double, double> SpeedTestProgress;
         public event Action<SpeedTestResult, string> SpeedTestFinished;
         public event Action HealthUpdated;
-        string pendingUpdateUrl;
+        Action balloonClick;
+        readonly Timer updTimer;
         HashSet<string> selected;
         bool exiting;
 
@@ -62,7 +63,7 @@ namespace WinSpeed
             Settings = Settings.Load();
             Fmt = new SpeedFormatter(Settings);
             Usage = new UsageStore(Settings.DataDir);
-            Usage.Prune(Settings.RetentionDays);
+            PruneHistory();
             selected = Settings.SelectedSet();
             UiTheme.Resolve(Settings.Theme);
 
@@ -78,20 +79,16 @@ namespace WinSpeed
             Health = new NetworkHealth(Settings);
             overlay = new SpeedOverlay(Settings, Fmt) { MeterMenu = menu, TooltipProvider = BuildTooltip, History = History, Health = Health };
             overlay.MeterDoubleClick += (s, e) => RunAction(Settings.DoubleClickAction);
-            overlay.PositionCommitted += (s, e) => Settings.Save();
+            overlay.PositionCommitted += (s, e) => { Settings.Save(); SettingsChangedElsewhere?.Invoke(); };
             var _ = overlay.Handle; // create the window (installs the WinForms sync context)
             ui = SynchronizationContext.Current ?? new WindowsFormsSynchronizationContext();
 
             tray = new NotifyIcon { Icon = appIcon, Text = Program.AppName, ContextMenuStrip = menu };
             tray.MouseClick += (s, e) => { if (e.Button == MouseButtons.Left) RunAction(Settings.TrayClickAction); };
-            tray.BalloonTipClicked += (s, e) =>
+            tray.BalloonTipClicked += (s, e) => balloonClick?.Invoke();
+            Health.ConnectivityChanged += (online, notify) =>
             {
-                if (pendingUpdateUrl != null) { Http.Open(pendingUpdateUrl); pendingUpdateUrl = null; }
-                else ShowPage(AppPage.Overview);
-            };
-            Health.ConnectivityChanged += online =>
-            {
-                if (Settings.NotifyConnection && !exiting)
+                if (notify && Settings.NotifyConnection)
                     ShowBalloon(online ? "Internet connection restored" : "Internet connection lost",
                         online ? "You're back online." : "WinSpeed can't reach the internet. You'll be told when it's back.",
                         online ? ToolTipIcon.Info : ToolTipIcon.Warning);
@@ -123,7 +120,7 @@ namespace WinSpeed
             if (Settings.FirstRun) ui.Post(x => RunWelcome(), null);
 
             // update check shortly after startup, then every few hours (at most once a day)
-            var updTimer = new Timer { Interval = fromStartup ? 120000 : 15000 };
+            updTimer = new Timer { Interval = fromStartup ? 120000 : 15000 };
             updTimer.Tick += async (s, e) => { updTimer.Interval = 6 * 3600 * 1000; await CheckForUpdatesAsync(false); };
             updTimer.Start();
         }
@@ -140,6 +137,7 @@ namespace WinSpeed
                     StartupManager.Enabled = w.Startup;
                 }
             }
+            if (exiting) return; // closed from outside while the dialog was open
             SettingsChanged();
             ShowBalloon("WinSpeed is running",
                 "Your internet speed is on the taskbar. Right-click the meter or this icon for options; drag the meter to move it.",
@@ -173,8 +171,7 @@ namespace WinSpeed
                 }
                 else
                 {
-                    pendingUpdateUrl = rel.Url;
-                    ShowBalloon($"WinSpeed {rel.Version.ToString(3)} is available", "Click here to open the download page.", ToolTipIcon.Info);
+                    ShowBalloon($"WinSpeed {rel.Version.ToString(3)} is available", "Click here to open the download page.", ToolTipIcon.Info, () => Http.Open(rel.Url));
                     Settings.SkippedVersion = rel.Tag; // remind once per version
                     Settings.Save();
                 }
@@ -204,7 +201,10 @@ namespace WinSpeed
                 result = await System.Threading.Tasks.Task.Run(() => test.RunAsync(token));
                 SpeedTests.Add(result);
             }
-            catch (OperationCanceledException) { }
+            catch (OperationCanceledException)
+            {
+                if (!token.IsCancellationRequested) error = "The speed-test server didn't answer in time."; // HttpClient reports a timeout this way
+            }
             catch (Exception ex)
             {
                 Program.Log(ex);
@@ -251,7 +251,7 @@ namespace WinSpeed
             if (smp.Seconds <= 0) return;
 
             var now = smp.Time;
-            if (now.Date != totalsDate) RefreshTotals();
+            if (now.Date != totalsDate) { PruneHistory(); RefreshTotals(); }
 
             foreach (var d in smp.Deltas) Usage.Add(now, d.Id, d.Rx, d.Tx);
             TodayRx += smp.RxBytes; TodayTx += smp.TxBytes;
@@ -280,7 +280,7 @@ namespace WinSpeed
             if ((now - lastSave).TotalMinutes >= 5)
             {
                 lastSave = now;
-                Usage.Save();
+                if (Usage.Save()) RefreshTotals();
             }
         }
 
@@ -289,6 +289,8 @@ namespace WinSpeed
             var start = new DateTime(day.Year, day.Month, Math.Min(billingDay, 28));
             return day.Date >= start ? start : start.AddMonths(-1);
         }
+
+        void PruneHistory() => Usage.Prune(Settings.RetentionDays, BillingStart(DateTime.Today, Settings.BillingDay));
 
         public void RefreshTotals()
         {
@@ -360,8 +362,10 @@ namespace WinSpeed
             return (PeriodRx + PeriodTx) * 100.0 / capBytes;
         }
 
-        void ShowBalloon(string title, string text, ToolTipIcon icon)
+        void ShowBalloon(string title, string text, ToolTipIcon icon, Action click = null)
         {
+            if (exiting) return;
+            balloonClick = click ?? (() => ShowPage(AppPage.Overview));
             bool wasVisible = tray.Visible;
             tray.Visible = true;
             tray.ShowBalloonTip(5000, title, text, icon);
@@ -486,7 +490,7 @@ namespace WinSpeed
             pos.DropDownItems.Add(new ToolStripSeparator());
             var lockItem = new ToolStripMenuItem("Lock position", null, (s, e) => { Settings.LockPosition = !Settings.LockPosition; SettingsChanged(); });
             pos.DropDownItems.Add(lockItem);
-            pos.DropDownItems.Add("Reset position", null, (s, e) => { Settings.OffsetX = Settings.OffsetY = 0; Settings.FloatX = Settings.FloatY = -1; SettingsChanged(); });
+            pos.DropDownItems.Add("Reset position", null, (s, e) => ResetPosition());
             m.Items.Add(pos);
 
             m.Items.Add(new ToolStripSeparator());
@@ -527,14 +531,30 @@ namespace WinSpeed
             }
         }
 
+        public void ResetPosition()
+        {
+            Settings.OffsetX = Settings.OffsetY = 0;
+            Settings.FloatX = Settings.FloatY = -1;
+            SettingsChanged();
+        }
+
         void ToggleMeter()
         {
             Settings.ShowOverlay = !Settings.ShowOverlay;
             SettingsChanged();
         }
 
+        /// <summary>A setting was changed outside the settings pages (tray menu, hotkey, dragging the meter).</summary>
+        public event Action SettingsChangedElsewhere;
+
         /// <summary>Quick changes from menus: apply to UI and persist.</summary>
         void SettingsChanged()
+        {
+            Commit();
+            SettingsChangedElsewhere?.Invoke();
+        }
+
+        void Commit()
         {
             overlay.ApplySettings();
             overlay.Tick();
@@ -547,6 +567,7 @@ namespace WinSpeed
         {
             s.Sanitize();
             bool hotkeyChanged = !string.Equals(s.Hotkey, Settings.Hotkey, StringComparison.Ordinal);
+            bool themeChanged = s.Theme != Settings.Theme;
             Settings.CopyFrom(s);
             selected = Settings.SelectedSet();
             timer.Interval = Settings.UpdateIntervalMs;
@@ -556,10 +577,11 @@ namespace WinSpeed
                 ShowBalloon("Hotkey unavailable", $"\"{Settings.Hotkey}\" is already used by another program.", ToolTipIcon.Warning);
             Monitor.Invalidate();
             Health.Apply();
-            Usage.Prune(Settings.RetentionDays);
+            PruneHistory();
             RefreshTotals();
             liveIconKey = null;
-            SettingsChanged();
+            Commit();
+            if (themeChanged) ApplyTheme();
         }
 
         // ------------------------------------------------------------------ windows
@@ -638,10 +660,11 @@ namespace WinSpeed
             if (exiting) return;
             exiting = true;
             timer.Stop();
+            updTimer.Stop();
+            CancelSpeedTest();
+            try { window?.Close(); } catch (Exception ex) { Program.Log(ex); } // applies edits still waiting on the settings pages
             SaveAll();
             tray.Visible = false;
-            CancelSpeedTest();
-            try { window?.Close(); } catch { }
             overlay.Hide();
             ExitThread();
         }
@@ -657,6 +680,7 @@ namespace WinSpeed
                 activateWait?.Unregister(null);
                 exitWait?.Unregister(null);
                 timer?.Dispose();
+                updTimer?.Dispose();
                 hotkey?.Dispose();
                 tray?.Dispose();
                 overlay?.Dispose();

@@ -36,3 +36,4 @@ To remove it: `Unregister-ScheduledTask -TaskName "WinSpeed daily speed test"`.
 | Shortcut | Action |
 |---|---|
 | **Ctrl + Alt + N** (default) | Show or hide the taskbar meter. Change it under Settings → Mouse, keyboard & tray. |
+| **Up / Down** | Move between pages when the navigation list has the focus |

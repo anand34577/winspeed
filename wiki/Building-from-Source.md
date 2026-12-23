@@ -37,6 +37,7 @@ src/SpeedFormatter.cs     units, multipliers, label styles, decimals
 src/UsageStore.cs         hourly per-adapter history: storage, queries, grouping
 src/Services.cs           ping/offline monitor, speed test, public IP lookup, update checker
 src/Settings.cs           settings model + settings.ini
+src/SafeFile.cs           file reads and writes that survive locks and power loss
 src/SystemIntegration.cs  start with Windows, global hotkey
 src/Native.cs             Win32 interop, taskbar detection, theme, DPI
 src/TrayIcons.cs          app icon and live-speed tray icon

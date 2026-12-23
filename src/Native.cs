@@ -176,6 +176,9 @@ namespace WinSpeed
             return sb.ToString();
         }
 
+        [DllImport("user32.dll")] static extern bool IsZoomed(IntPtr h);
+        const int GWL_STYLE = -16, WS_CAPTION = 0xC00000;
+
         /// <summary>True if the foreground window covers the whole screen (game, video, presentation).</summary>
         public static bool IsFullscreenAppActive(Screen onScreen)
         {
@@ -184,6 +187,8 @@ namespace WinSpeed
             var cls = ClassOf(fg);
             if (cls == "Progman" || cls == "WorkerW" || cls == "Shell_TrayWnd" || cls == "Shell_SecondaryTrayWnd"
                 || cls == "XamlExplorerHostIslandWindow" || cls == "Windows.UI.Core.CoreWindow") return false;
+            // with an auto-hiding taskbar an ordinary maximised window also fills the screen
+            if (IsZoomed(fg) && (GetWindowLong(fg, GWL_STYLE) & WS_CAPTION) == WS_CAPTION) return false;
             if (!GetWindowRect(fg, out var r)) return false;
             var rect = r.ToRectangle();
             var scr = Screen.FromHandle(fg);

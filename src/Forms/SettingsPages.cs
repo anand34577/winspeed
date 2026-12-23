@@ -9,7 +9,7 @@ using System.Windows.Forms;
 namespace WinSpeed
 {
     /// <summary>"Meter & display" and "Settings" pages. Every change is applied instantly (debounced).</summary>
-    sealed class SettingsPages
+    sealed class SettingsPages : IDisposable
     {
         sealed class Item<T>
         {
@@ -41,6 +41,8 @@ namespace WinSpeed
         readonly TrayApp app;
         readonly Timer debounce = new Timer { Interval = 350 };
         bool loading;
+        Settings baseline;      // what the controls showed when last loaded or applied
+        bool baselineStartup;
 
         public Control MeterPage { get; }
         public Control SettingsPage { get; }
@@ -65,10 +67,26 @@ namespace WinSpeed
         public SettingsPages(TrayApp app)
         {
             this.app = app;
-            debounce.Tick += (s, e) => { debounce.Stop(); Apply(); };
+            debounce.Tick += (s, e) => Apply();
             MeterPage = Wrap("Meter & display", "How the taskbar meter looks, which units it uses and where it sits. Changes apply instantly.", BuildMeter());
             SettingsPage = Wrap("Settings", "Startup, network monitoring, adapters, data plan and backups. Changes apply instantly.", BuildSettings());
             Load(app.Settings);
+            app.SettingsChangedElsewhere += Reload;
+        }
+
+        /// <summary>Applies edits still waiting for the debounce, then shows the current settings.</summary>
+        public void Reload()
+        {
+            Apply();
+            Load(app.Settings);
+        }
+
+        /// <summary>Call while the window still exists: a change made just before closing it must not get lost.</summary>
+        public void Dispose()
+        {
+            app.SettingsChangedElsewhere -= Reload;
+            Apply();
+            debounce.Dispose();
         }
 
         // ------------------------------------------------------------ layout helpers
@@ -259,7 +277,12 @@ namespace WinSpeed
                 using (var f = new Font(fontFamily, fontSize, fontBold ? FontStyle.Bold : FontStyle.Regular))
                 using (var d = new FontDialog { Font = f, ShowEffects = false, AllowVerticalFonts = false, MinSize = 5, MaxSize = 36, FontMustExist = true })
                 {
-                    if (d.ShowDialog(btnFont.FindForm()) != DialogResult.OK) return;
+                    try { if (d.ShowDialog(btnFont.FindForm()) != DialogResult.OK) return; }
+                    catch (ArgumentException ex) // the dialog lists fonts that .NET can't draw with
+                    {
+                        MessageBox.Show(btnFont.FindForm(), ex.Message, "Font not supported", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                        return;
+                    }
                     fontFamily = d.Font.FontFamily.Name; fontSize = d.Font.SizeInPoints; fontBold = d.Font.Bold;
                     UpdateFontButton();
                     Changed();
@@ -296,7 +319,7 @@ namespace WinSpeed
             numOffY = Num(-500, 500, 76);
             off.Controls.Add(Small("X")); off.Controls.Add(numOffX);
             off.Controls.Add(Small("Y")); off.Controls.Add(numOffY);
-            var reset = Ui.Button("Reset", (s, e) => { numOffX.Value = 0; numOffY.Value = 0; app.Settings.FloatX = app.Settings.FloatY = -1; Changed(); });
+            var reset = Ui.Button("Reset", (s, e) => app.ResetPosition());
             reset.Margin = new Padding(Dpi.S(10), 0, 0, 0);
             off.Controls.Add(reset);
             Row(t, "Offset (pixels)", off);
@@ -420,7 +443,12 @@ namespace WinSpeed
         void ExportSettings()
         {
             using (var d = new SaveFileDialog { Filter = "WinSpeed settings (*.ini)|*.ini", FileName = "WinSpeed-settings.ini" })
-                if (d.ShowDialog(MeterPage.FindForm()) == DialogResult.OK) app.Settings.Save(d.FileName);
+            {
+                if (d.ShowDialog(MeterPage.FindForm()) != DialogResult.OK) return;
+                Apply();
+                try { app.Settings.Export(d.FileName); }
+                catch (Exception ex) { MessageBox.Show(MeterPage.FindForm(), ex.Message, "Export failed", MessageBoxButtons.OK, MessageBoxIcon.Error); }
+            }
         }
 
         void ImportSettings()
@@ -428,8 +456,15 @@ namespace WinSpeed
             using (var d = new OpenFileDialog { Filter = "WinSpeed settings (*.ini)|*.ini|All files|*.*" })
             {
                 if (d.ShowDialog(MeterPage.FindForm()) != DialogResult.OK) return;
-                var s = Settings.Load(d.FileName);
+                Settings s;
+                try { s = Settings.Import(d.FileName); }
+                catch (Exception ex)
+                {
+                    MessageBox.Show(MeterPage.FindForm(), ex.Message, "Import failed", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    return;
+                }
                 s.FirstRun = false;
+                s.AlertState = app.Settings.AlertState; // which alerts were already shown belongs to this PC
                 app.ApplySettings(s);
                 Load(app.Settings);
             }
@@ -440,6 +475,7 @@ namespace WinSpeed
         public void Load(Settings s)
         {
             loading = true;
+            debounce.Stop();
             try
             {
                 chkShowMeter.Checked = s.ShowOverlay;
@@ -474,7 +510,7 @@ namespace WinSpeed
                 chkFullscreen.Checked = s.HideOnFullscreen;
                 chkClickThrough.Checked = s.ClickThrough;
 
-                chkStartup.Checked = StartupManager.Enabled;
+                chkStartup.Checked = baselineStartup = StartupManager.Enabled;
                 SetCombo(cbTheme, s.Theme);
                 // a hand-edited interval (e.g. 1500) isn't one of the presets; keep it instead of snapping to 0.25 s on the next change
                 if (!cbInterval.Items.Cast<Item<int>>().Any(i => i.Value == s.UpdateIntervalMs))
@@ -515,13 +551,37 @@ namespace WinSpeed
                 numDailyCap.Value = ClampDec(numDailyCap, s.DailyCapMB);
                 numAlert.Value = ClampDec(numAlert, s.AlertPercent);
                 numRetention.Value = ClampDec(numRetention, s.RetentionDays);
+                lblIfaceWarn.Visible = false;
+                baseline = null;
+                baseline = Read();
             }
             finally { loading = false; }
         }
 
+        /// <summary>
+        /// Applies only what was edited here since the last load. Everything else is taken from the live settings, so values
+        /// the controls can't show exactly (a cap that isn't a round GB figure, an out-of-range offset) stay untouched.
+        /// </summary>
         void Apply()
         {
+            var edited = Read();
+            debounce.Stop(); // after Read: reading a number box commits typed text, which restarts the timer
             var s = app.Settings.Clone();
+            s.Merge(baseline, edited);
+            // the ticked list starts out as the adapters counted automatically, so save it along with the switch to it
+            if (edited.Interfaces != baseline.Interfaces) s.SelectedInterfaces = edited.SelectedInterfaces;
+            baseline = edited;
+            if (s.MonthlyCapMB != app.Settings.MonthlyCapMB || s.DailyCapMB != app.Settings.DailyCapMB || s.AlertPercent != app.Settings.AlertPercent)
+                s.AlertState = "";
+
+            if (chkStartup.Checked != baselineStartup) StartupManager.Enabled = baselineStartup = chkStartup.Checked;
+            if (!s.SameAs(app.Settings)) app.ApplySettings(s);
+        }
+
+        /// <summary>The settings as the controls show them.</summary>
+        Settings Read()
+        {
+            var s = (baseline ?? app.Settings).Clone();
             s.ShowOverlay = chkShowMeter.Checked;
             s.Mode = GetCombo<DisplayMode>(cbMode);
             s.Layout = GetCombo<LayoutMode>(cbLayout);
@@ -553,7 +613,6 @@ namespace WinSpeed
             s.HideOnFullscreen = chkFullscreen.Checked;
             s.ClickThrough = chkClickThrough.Checked;
 
-            var oldTheme = app.Settings.Theme;
             s.Theme = GetCombo<AppTheme>(cbTheme);
             s.UpdateIntervalMs = GetCombo<int>(cbInterval);
             s.Smoothing = (int)numSmoothing.Value;
@@ -581,19 +640,12 @@ namespace WinSpeed
             }
             s.IncludeVirtual = chkVirtual.Checked;
 
-            // the box shows GB rounded to 0.1, so only overwrite the stored MB value when the user actually changed it
-            if (numMonthlyCap.Value != Math.Round(app.Settings.MonthlyCapMB / 1024m, 1))
-                s.MonthlyCapMB = (int)Math.Round(numMonthlyCap.Value * 1024m);
+            s.MonthlyCapMB = (int)Math.Round(numMonthlyCap.Value * 1024m);
             s.BillingDay = (int)numBillingDay.Value;
             s.DailyCapMB = (int)numDailyCap.Value;
             s.AlertPercent = (int)numAlert.Value;
             s.RetentionDays = (int)numRetention.Value;
-            if (s.MonthlyCapMB != app.Settings.MonthlyCapMB || s.DailyCapMB != app.Settings.DailyCapMB || s.AlertPercent != app.Settings.AlertPercent)
-                s.AlertState = "";
-
-            if (chkStartup.Checked != StartupManager.Enabled) StartupManager.Enabled = chkStartup.Checked;
-            app.ApplySettings(s);
-            if (oldTheme != s.Theme) app.ApplyTheme();
+            return s;
         }
     }
 }

@@ -263,14 +263,34 @@ namespace WinSpeed
             Width = Dpi.S(208);
             Dock = DockStyle.Left;
             Cursor = Cursors.Hand;
+            TabStop = true;
+            AccessibleRole = AccessibleRole.PageTabList;
+            AccessibleName = "Pages";
         }
 
         public void OnThemeChanged() => Invalidate();
 
+        // arrow keys move between pages
+        protected override bool IsInputKey(Keys keyData) => keyData == Keys.Up || keyData == Keys.Down || base.IsInputKey(keyData);
+        protected override void OnKeyDown(KeyEventArgs e)
+        {
+            int step = e.KeyCode == Keys.Down ? 1 : e.KeyCode == Keys.Up ? -1 : 0;
+            if (step != 0)
+            {
+                int i = selected + step;
+                while (i >= 0 && i < Entries.Count && Entries[i].Separator) i += step;
+                if (i >= 0 && i < Entries.Count) Selected = i;
+                e.Handled = true;
+            }
+            base.OnKeyDown(e);
+        }
+        protected override void OnGotFocus(EventArgs e) { Invalidate(); base.OnGotFocus(e); }
+        protected override void OnLostFocus(EventArgs e) { Invalidate(); base.OnLostFocus(e); }
+
         public int Selected
         {
             get => selected;
-            set { if (value == selected) return; selected = value; Invalidate(); SelectionChanged?.Invoke(value); }
+            set { if (value == selected) return; selected = value; AccessibleDescription = Entries[value].Text; Invalidate(); SelectionChanged?.Invoke(value); }
         }
 
         int Top0 => Dpi.S(78);
@@ -292,7 +312,7 @@ namespace WinSpeed
 
         protected override void OnMouseMove(MouseEventArgs e) { int h = HitTest(e.Location); if (h != hover) { hover = h; Invalidate(); } base.OnMouseMove(e); }
         protected override void OnMouseLeave(EventArgs e) { hover = -1; Invalidate(); base.OnMouseLeave(e); }
-        protected override void OnMouseClick(MouseEventArgs e) { int h = HitTest(e.Location); if (h >= 0) Selected = h; base.OnMouseClick(e); }
+        protected override void OnMouseClick(MouseEventArgs e) { int h = HitTest(e.Location); Focus(); if (h >= 0) Selected = h; base.OnMouseClick(e); }
 
         protected override void OnPaint(PaintEventArgs e)
         {
@@ -331,6 +351,9 @@ namespace WinSpeed
                         using (var path = UiTheme.Rounded(new RectangleF(r.Left, r.Top + r.Height * 0.25f, Dpi.S(3), r.Height * 0.5f), Dpi.S(2)))
                         using (var b = new SolidBrush(UiTheme.Accent))
                             g.FillPath(b, path);
+                    if (sel && Focused && ShowFocusCues)
+                        using (var path = UiTheme.Rounded(r, Dpi.S(6)))
+                        using (var pen = new Pen(UiTheme.Accent)) g.DrawPath(pen, path);
                     using (var b = new SolidBrush(sel ? UiTheme.Accent : UiTheme.Muted))
                         g.DrawString(en.Glyph, iconFont, b, new RectangleF(r.Left + Dpi.S(12), r.Top, Dpi.S(26), r.Height), sfV);
                     using (var f = new Font(Font, sel ? FontStyle.Bold : FontStyle.Regular))

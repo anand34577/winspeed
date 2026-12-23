@@ -83,7 +83,9 @@ namespace WinSpeed
                     case "shift": mods |= MOD_SHIFT; break;
                     case "win": case "windows": mods |= MOD_WIN; break;
                     default:
-                        if (char.IsDigit(part[0])) return false; // "5" would parse as a raw key code; digits are named D0-D9
+                        if (key != Keys.None) return false;       // one key only: "Ctrl+A+B" can't be registered
+                        // "5" or "-5" would parse as a raw key code (digits are named D0-D9), "A,B" as a combination
+                        if (!char.IsLetter(part[0]) || part.IndexOf(',') >= 0) return false;
                         try { key = (Keys)Enum.Parse(typeof(Keys), part, true); }
                         catch { return false; }
                         break;
